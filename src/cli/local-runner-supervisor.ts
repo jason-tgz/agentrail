@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parseSimpleEnv } from "../env-file.ts";
+import { DEFAULT_MANAGED_RUN_RECLAIM_POLICY } from "../managed-run-reclaim-policy.ts";
 
 interface Writer {
   write(chunk: string | Uint8Array): boolean;
@@ -34,6 +35,9 @@ export interface LocalRunnerSupervisorOptions {
   stderr: Writer;
   cliEntrypoint?: string;
   restartDelayMs?: number;
+  restartWindowMs?: number;
+  maxRestartsPerWindow?: number;
+  now?: () => Date;
   spawnChild?: (command: string, args: string[], options: SpawnOptions) => RunnerChild;
   setTimer?: (callback: () => void, ms: number) => NodeJS.Timeout;
   clearTimer?: (timer: NodeJS.Timeout) => void;
@@ -63,10 +67,15 @@ export function createLocalRunnerSupervisor(options: LocalRunnerSupervisorOption
 
 export class LocalRunnerSupervisor {
   private readonly processes = new Map<string, ManagedRunnerProcess>();
+  private readonly restartHistory = new Map<string, number[]>();
+  private readonly pausedAgents = new Set<string>();
   private stopped = false;
   private started = false;
   private readonly options: LocalRunnerSupervisorOptions;
   private readonly restartDelayMs: number;
+  private readonly restartWindowMs: number;
+  private readonly maxRestartsPerWindow: number;
+  private readonly now: () => Date;
   private readonly spawnChild: (command: string, args: string[], options: SpawnOptions) => RunnerChild;
   private readonly setTimer: (callback: () => void, ms: number) => NodeJS.Timeout;
   private readonly clearTimer: (timer: NodeJS.Timeout) => void;
@@ -74,6 +83,9 @@ export class LocalRunnerSupervisor {
   constructor(options: LocalRunnerSupervisorOptions) {
     this.options = options;
     this.restartDelayMs = options.restartDelayMs ?? DEFAULT_RESTART_DELAY_MS;
+    this.restartWindowMs = options.restartWindowMs ?? DEFAULT_MANAGED_RUN_RECLAIM_POLICY.supervisorRestartWindowMs;
+    this.maxRestartsPerWindow = options.maxRestartsPerWindow ?? DEFAULT_MANAGED_RUN_RECLAIM_POLICY.supervisorMaxRestarts;
+    this.now = options.now ?? (() => new Date());
     this.spawnChild = options.spawnChild ?? ((command, args, spawnOptions) => spawn(command, args, spawnOptions));
     this.setTimer = options.setTimer ?? ((callback, ms) => setTimeout(callback, ms));
     this.clearTimer = options.clearTimer ?? ((timer) => clearTimeout(timer));
@@ -109,6 +121,7 @@ export class LocalRunnerSupervisor {
 
   private launch(agent: ManagedAgentEnv): void {
     if (this.stopped) return;
+    if (this.pausedAgents.has(agent.agentId)) return;
     const args = [
       this.options.cliEntrypoint ?? DEFAULT_CLI_ENTRYPOINT,
       "agent",
@@ -138,6 +151,10 @@ export class LocalRunnerSupervisor {
       handledStop = true;
       this.processes.delete(agent.agentId);
       if (this.stopped) return;
+      if (this.recordRestartAndShouldPause(agent.agentId)) {
+        this.options.stderr.write(`Local runner ${agent.agentId} stopped repeatedly within ${Math.round(this.restartWindowMs / 1000)}s; pausing automatic restarts. Fix the runner configuration or restart AgentRail to try again.\n`);
+        return;
+      }
       this.options.stderr.write(`Local runner ${agent.agentId} stopped with ${reason}; restarting in ${Math.round(this.restartDelayMs / 1000)}s.\n`);
       processRecord.restartTimer = this.setTimer(() => {
         processRecord.restartTimer = null;
@@ -152,6 +169,20 @@ export class LocalRunnerSupervisor {
     child.on("error", (error) => {
       handleStop(`error ${error.message}`);
     });
+  }
+
+  private recordRestartAndShouldPause(agentId: string): boolean {
+    const timestamp = this.now().getTime();
+    const cutoff = timestamp - this.restartWindowMs;
+    const history = (this.restartHistory.get(agentId) ?? [])
+      .filter((entry) => entry >= cutoff);
+    history.push(timestamp);
+    this.restartHistory.set(agentId, history);
+    if (history.length > this.maxRestartsPerWindow) {
+      this.pausedAgents.add(agentId);
+      return true;
+    }
+    return false;
   }
 }
 
