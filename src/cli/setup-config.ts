@@ -101,6 +101,14 @@ export interface SetupConfig {
       timeoutMs: number;
     };
   };
+  managedRuns?: {
+    startingStaleAfterMs?: number;
+    runningStaleAfterMs?: number;
+    failureWindowMs?: number;
+    maxInfrastructureFailures?: number;
+    supervisorRestartWindowMs?: number;
+    supervisorMaxRestarts?: number;
+  };
   runnerPolicy: RunnerExecutionPolicy;
   repos: ConnectedRepo[];
 }
