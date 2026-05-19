@@ -315,6 +315,8 @@ test("defaultPrepareWorktree starts new task branches from the configured base b
 
   runGit(root, ["clone", remotePath, repoPath]);
   runGit(repoPath, ["checkout", "-B", "local-stale-branch"]);
+  runGit(repoPath, ["config", "user.email", "runner@example.com"]);
+  runGit(repoPath, ["config", "user.name", "Runner"]);
   await writeFile(path.join(repoPath, "contract.txt"), "stale local branch\n", "utf8");
   runGit(repoPath, ["add", "contract.txt"]);
   runGit(repoPath, ["commit", "-m", "local stale branch"]);
@@ -1534,7 +1536,6 @@ test("agent run default workspace keeps git metadata and runner mailbox inside t
   });
 
   await initGitWorktree(repoRoot);
-  runGit(repoRoot, ["remote", "add", "origin", "https://github.com/oxnw/agentrail.git"]);
   await writeSetupRepo(repoRoot, homePath, harness.baseUrl, false);
   const task = harness.taskQueue.createTask({
     identifier: "AGEA-RUN-DEFAULT-WORKSPACE",
