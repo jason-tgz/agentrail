@@ -71,7 +71,12 @@ The following are still not fully proven by the latest run:
 - Linear-origin full lifecycle
 - review changes requested -> agent wakes -> fix -> green CI -> ship
 - CircleCI failure/recovery handling, beyond successful CircleCI-backed CI
-- stale run / reclaimability policy
+
+The stale run / reclaimability policy is now the active slice in branch
+`codex/managed-run-stale-reclaim`. Its scope is stale managed-run reclaim,
+repeated runner-infrastructure escalation, and local supervisor restart-loop
+protection. It does not include full queue management, capacity fairness, or
+priority scheduling; those remain separate future work.
 
 ### Current Slice Status
 
@@ -155,18 +160,20 @@ Confirmed note from the issue comments:
 
 ### Stale Run / Reclaimability Policy
 
-This remains the one clearly deferred item in
-`docs/architecture/user-needed-fast-follows.md`.
+This was the one clearly deferred item in
+`docs/architecture/user-needed-fast-follows.md` and is now being implemented in
+branch `codex/managed-run-stale-reclaim`.
 
-Confirmed still outstanding:
+Confirmed slice scope:
 
 - stale `starting` / `running` run policy
 - reclaimability semantics
 - zombie-run cleanup without losing unresolved user action
+- escalation instead of infinite retries after repeated runner infrastructure
+  failures
+- local runner supervisor restart-loop protection
 
-No merged PR in the recovered history clearly closes this planned item.
-
-Status as of 2026-05-19: still believed open.
+Status as of 2026-05-19: active implementation slice, not yet merged.
 
 ## Confirmed Earlier Breakages That Were Fixed Later
 

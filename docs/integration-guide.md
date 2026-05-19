@@ -508,6 +508,42 @@ Managed AgentRail runners avoid blind status polling. They use:
 Manual harnesses may use polling only as a compatibility fallback when they
 cannot receive push events.
 
+## Managed Run Reclaim Policy
+
+Managed local runners keep durable run records so AgentRail can avoid launching
+two agents on the same task at once. If the local runner process disappears
+while a run is still marked `starting` or `running`, AgentRail can reclaim that
+record after a conservative timeout and let the task run again.
+
+AgentRail only reclaims active managed runs when the recorded process is no
+longer alive and the configured stale threshold has passed. It does not reclaim
+`awaiting_user` runs because those represent unresolved human action.
+
+Defaults:
+
+| Config key | Default | Meaning |
+| --- | ---: | --- |
+| `managedRuns.startingStaleAfterMs` | `300000` | Reclaim a stuck launch after five minutes. |
+| `managedRuns.runningStaleAfterMs` | `5400000` | Reclaim a running local agent only after ninety minutes. |
+| `managedRuns.failureWindowMs` | `3600000` | Count repeated runner infrastructure failures within one hour. |
+| `managedRuns.maxInfrastructureFailures` | `2` | Retry one abandoned run, then block for user action on the second recent infrastructure failure. |
+| `managedRuns.supervisorRestartWindowMs` | `60000` | Window for local supervisor restart-loop detection. |
+| `managedRuns.supervisorMaxRestarts` | `5` | Pause automatic restarts after more than five exits in the restart window. |
+
+Environment overrides use seconds for timeout values:
+
+- `AGENTRAIL_MANAGED_RUN_STARTING_STALE_SECONDS`
+- `AGENTRAIL_MANAGED_RUN_RUNNING_STALE_SECONDS`
+- `AGENTRAIL_MANAGED_RUN_FAILURE_WINDOW_SECONDS`
+- `AGENTRAIL_MANAGED_RUN_MAX_INFRA_FAILURES`
+- `AGENTRAIL_LOCAL_RUNNER_RESTART_WINDOW_SECONDS`
+- `AGENTRAIL_LOCAL_RUNNER_MAX_RESTARTS`
+
+When repeated infrastructure failures hit the limit, AgentRail blocks the task
+for user action with a managed-run reclaim reason instead of silently looping.
+This is reliability protection for local managed runs; it is not full queue
+fairness, agent capacity planning, or priority scheduling.
+
 ## Troubleshooting
 
 | Symptom | Likely cause | Fix |

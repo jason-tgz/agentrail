@@ -148,6 +148,7 @@ function renderSetupReadme(config: SetupConfig): string {
     "",
     `- Local agents use the \`${config.runnerPolicy.preset.replace(/_/gu, "-")}\` runner policy by default.`,
     "- AgentRail strips broad provider credentials from managed child runners and keeps pull request creation, shipping, and rollback inside AgentRail unless you change the policy.",
+    "- Managed local runs use stale-run reclaim and restart-loop protection; repeated runner infrastructure failures are paused for user action instead of retried forever.",
     "- `agentrail doctor` reports whether the selected local runner can enforce this policy.",
     "",
     "## Next Steps",
