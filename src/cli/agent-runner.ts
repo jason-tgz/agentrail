@@ -131,6 +131,7 @@ interface PrepareWorktreeParams {
   repoPath: string;
   worktreePath: string;
   branchName: string;
+  baseBranch?: string;
 }
 
 interface TaskSummary {
@@ -169,6 +170,9 @@ interface TaskDetail {
   context?: {
     project?: string | null;
     goal?: string | null;
+  } | null;
+  source?: {
+    baseBranch?: string | null;
   } | null;
   availableActions: string[];
 }
@@ -867,6 +871,7 @@ async function executeSingleTaskRun({
       repoPath: repo.path,
       worktreePath,
       branchName,
+      baseBranch: task.source?.baseBranch ?? repo.defaultBranch,
     });
     await prepareRunnerMailbox({ worktreePath, runnerMailboxDir });
 
@@ -2400,7 +2405,7 @@ async function defaultPublishBranch({ worktreePath, branchName, commitSha }: Pub
   }
 }
 
-export async function defaultPrepareWorktree({ repoPath, worktreePath, branchName }: PrepareWorktreeParams): Promise<void> {
+export async function defaultPrepareWorktree({ repoPath, worktreePath, branchName, baseBranch }: PrepareWorktreeParams): Promise<void> {
   await mkdir(path.dirname(worktreePath), { recursive: true });
   runGitCommand(["clone", "--no-local", "--no-hardlinks", repoPath, worktreePath], `Failed to clone ${repoPath} into ${worktreePath}.`);
   const remoteUrl = readOptionalGitOutput(repoPath, ["remote", "get-url", "origin"]);
@@ -2409,7 +2414,9 @@ export async function defaultPrepareWorktree({ repoPath, worktreePath, branchNam
   }
   copyOptionalGitConfig(repoPath, worktreePath, "user.email");
   copyOptionalGitConfig(repoPath, worktreePath, "user.name");
-  const startRef = fetchRemoteBranchIfPresent(worktreePath, branchName) ?? "HEAD";
+  const startRef = fetchRemoteBranchIfPresent(worktreePath, branchName)
+    ?? (baseBranch ? fetchRemoteBranchIfPresent(worktreePath, baseBranch) : null)
+    ?? "HEAD";
   runGitCommand(["-C", worktreePath, "checkout", "-B", branchName, startRef], `Failed to create branch ${branchName} in ${worktreePath}.`);
 }
 

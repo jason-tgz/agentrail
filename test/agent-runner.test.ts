@@ -291,6 +291,40 @@ test("defaultPrepareWorktree starts retry branches from the existing remote task
   assert.equal(await readFile(path.join(worktreePath, ".agentrail-e2e", "placeholder.txt"), "utf8"), "remote branch state\n");
 });
 
+test("defaultPrepareWorktree starts new task branches from the configured base branch", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "agentrail-prepare-base-"));
+  const remotePath = path.join(root, "remote.git");
+  const repoPath = path.join(root, "repo");
+  const seedPath = path.join(root, "seed");
+  const worktreePath = path.join(root, "run-worktree");
+  const branchName = "agentrail/agt_codex/tsk_new_task";
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  runGit(root, ["init", "--bare", remotePath]);
+  runGit(root, ["clone", remotePath, seedPath]);
+  runGit(seedPath, ["config", "user.email", "runner@example.com"]);
+  runGit(seedPath, ["config", "user.name", "Runner"]);
+  await writeFile(path.join(seedPath, "contract.txt"), "main\n", "utf8");
+  runGit(seedPath, ["add", "contract.txt"]);
+  runGit(seedPath, ["commit", "-m", "initial"]);
+  runGit(seedPath, ["branch", "-M", "main"]);
+  const mainSha = runGit(seedPath, ["rev-parse", "HEAD"]).trim();
+  runGit(seedPath, ["push", "origin", "main"]);
+
+  runGit(root, ["clone", remotePath, repoPath]);
+  runGit(repoPath, ["checkout", "-B", "local-stale-branch"]);
+  await writeFile(path.join(repoPath, "contract.txt"), "stale local branch\n", "utf8");
+  runGit(repoPath, ["add", "contract.txt"]);
+  runGit(repoPath, ["commit", "-m", "local stale branch"]);
+
+  await defaultPrepareWorktree({ repoPath, worktreePath, branchName, baseBranch: "main" });
+
+  assert.equal(runGit(worktreePath, ["rev-parse", "HEAD"]).trim(), mainSha);
+  assert.equal(await readFile(path.join(worktreePath, "contract.txt"), "utf8"), "main\n");
+});
+
 test("agent run waits on task events instead of sleeping and polling when idle", async (t) => {
   const repoRoot = await mkdtemp(path.join(os.tmpdir(), "agentrail-agent-run-events-"));
   const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
