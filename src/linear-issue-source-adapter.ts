@@ -185,6 +185,15 @@ export class LinearIssueSourceAdapter {
             availableActions: ["retry"],
           });
         }
+        const existing = this.taskQueue.findTaskByLinearIssueId(issue.id) ?? this.taskQueue.findTaskByIdentifier(issue.identifier);
+        if (existing) {
+          const refreshed = this.updateExistingTask(existing, issue, idempotencyKey);
+          this.taskQueue.setIdempotencyEntry(idempotencyStoreKey, { fingerprint, response: structuredClone(refreshed) });
+          return {
+            ...refreshed,
+            fromIdempotencyCache: refreshed.outcome === "unchanged",
+          };
+        }
         return {
           ...structuredClone(cached.response as LinearIssueIntakeResult),
           fromIdempotencyCache: true,
@@ -343,8 +352,45 @@ export class LinearIssueSourceAdapter {
         issueId: issue?.id ?? null,
         stateId: state?.id ?? null,
         stateName: state?.name ?? null,
+        stateType: state?.type ?? null,
         agentRailStatus: this.mapStatus(nonEmptyString(state?.type), nonEmptyString(state?.name)),
         success: Boolean(issueUpdate?.success),
+      },
+      availableActions: ["get_task"],
+    };
+  }
+
+  async completeIssueAfterShip(
+    issueId: string,
+    details: {
+      prUrl?: string | null;
+      prNumber?: number | null;
+      mergeCommitSha?: string | null;
+    } = {},
+  ) {
+    const completedState = await this.resolveCompletedWorkflowState(issueId);
+    const update = await this.updateIssueState(issueId, completedState.id);
+    let commentId: string | null = null;
+    let commentUrl: string | null = null;
+    try {
+      const comment = await this.createComment(issueId, this.buildShippedComment(details));
+      if (comment.data.success) {
+        commentId = nonEmptyString(comment.data.commentId);
+        commentUrl = nonEmptyString(comment.data.commentUrl);
+      }
+    } catch {
+      // The Linear state change is the authoritative post-ship sync; comments are best-effort.
+    }
+    return {
+      data: {
+        issueId,
+        stateId: update.data.stateId ?? completedState.id,
+        stateName: update.data.stateName ?? completedState.name,
+        stateType: update.data.stateType ?? completedState.type,
+        agentRailStatus: update.data.agentRailStatus,
+        commentId,
+        commentUrl,
+        success: Boolean(update.data.success),
       },
       availableActions: ["get_task"],
     };
@@ -543,6 +589,9 @@ export class LinearIssueSourceAdapter {
   }
 
   private updateExistingTask(existing: TaskRecord, issue: ReturnType<LinearIssueSourceAdapter["normalizeIssue"]>, deliveryId?: string): LinearIssueIntakeResult {
+    const availableActions = issue.hasState
+      ? this.availableActionsForSyncedState(existing, issue.status)
+      : existing.availableActions;
     const nextTaskState = {
       identifier: issue.identifier,
       title: issue.title,
@@ -556,7 +605,7 @@ export class LinearIssueSourceAdapter {
         project: issue.teamKey ?? issue.teamName ?? issue.workspaceUrlKey ?? existing.context.project,
         goal: `Linear issue intake: ${issue.linearIdentifier ?? issue.id}`,
       },
-      availableActions: issue.hasState ? this.availableActions(issue.status) : existing.availableActions,
+      availableActions,
       source: this.buildComparableLinearSource(issue, existing),
     };
     if (linearTaskStateMatches(existing, nextTaskState)) {
@@ -577,7 +626,7 @@ export class LinearIssueSourceAdapter {
         project: issue.teamKey ?? issue.teamName ?? issue.workspaceUrlKey ?? existing.context.project,
         goal: `Linear issue intake: ${issue.linearIdentifier ?? issue.id}`,
       },
-      availableActions: issue.hasState ? this.availableActions(issue.status) : existing.availableActions,
+      availableActions,
       source: this.buildLinearSource(issue, existing, { deliveryId }),
     });
 
@@ -749,6 +798,64 @@ export class LinearIssueSourceAdapter {
     return body;
   }
 
+  private async resolveCompletedWorkflowState(issueId: string) {
+    const response = await this.graphql(
+      `query LinearCompletedWorkflowState($id: String!) {
+        issue(id: $id) {
+          id
+          team {
+            states {
+              nodes {
+                id
+                name
+                type
+              }
+            }
+          }
+        }
+      }`,
+      { id: issueId },
+    );
+    const data = recordOrNull(response.data);
+    const issue = recordOrNull(data?.issue);
+    const team = recordOrNull(issue?.team);
+    const states = recordOrNull(team?.states);
+    const nodes = Array.isArray(states?.nodes) ? states.nodes : [];
+    const candidates = nodes
+      .map((node) => recordOrNull(node))
+      .map((node) => ({
+        id: nonEmptyString(node?.id),
+        name: nonEmptyString(node?.name),
+        type: nonEmptyString(node?.type),
+      }))
+      .filter((node): node is { id: string; name: string | null; type: string | null } => Boolean(node.id));
+    const completed = candidates.find((node) => node.type === "completed")
+      ?? candidates.find((node) => /^(?:done|complete|completed)$/iu.test(node.name ?? ""));
+    if (!completed) {
+      throw new TaskLifecycleError(502, "upstream_error", "Linear issue team does not expose a completed workflow state.", {
+        availableActions: ["retry"],
+      });
+    }
+    return completed;
+  }
+
+  private buildShippedComment(details: {
+    prUrl?: string | null;
+    prNumber?: number | null;
+    mergeCommitSha?: string | null;
+  }) {
+    const lines = ["AgentRail shipped this task."];
+    if (details.prUrl) {
+      lines.push("", `PR: ${details.prUrl}`);
+    } else if (details.prNumber) {
+      lines.push("", `PR: #${details.prNumber}`);
+    }
+    if (details.mergeCommitSha) {
+      lines.push(`Merge commit: ${details.mergeCommitSha}`);
+    }
+    return lines.join("\n");
+  }
+
   private async fetchIssue(selector: string) {
     const response = await this.graphql(
       `query LinearIssueImport($id: String!) {
@@ -856,6 +963,13 @@ export class LinearIssueSourceAdapter {
       case "cancelled":
         return [];
     }
+  }
+
+  private availableActionsForSyncedState(existing: TaskRecord, status: TaskStatus): string[] {
+    if (status === "done" && existing.shipOperation) {
+      return ["rollback"];
+    }
+    return this.availableActions(status);
   }
 
   private workspaceFromUrl(url: string | null): string | null {

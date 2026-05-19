@@ -3253,6 +3253,7 @@ interface LinearTaskSource {
   linearIssueId?: string;
   workflowStateId?: string;
   workflowStateName?: string;
+  workflowStateType?: string;
 }
 
 interface LinearTaskRecordForOutbound {
@@ -3468,6 +3469,7 @@ async function handleUpdateLinearWorkflowState({
             ...task.source,
             workflowStateId: resolvedStateId,
             workflowStateName: nullableString(data?.stateName) ?? task.source?.workflowStateName,
+            workflowStateType: nullableString(data?.stateType) ?? task.source?.workflowStateType,
           },
         });
         return {

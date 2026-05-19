@@ -60,6 +60,7 @@ describe("LinearIssueSourceAdapter", () => {
     responseByOperation: {
       commentCreate?: Response;
       issueUpdate?: Response;
+      completedState?: Response;
       issue?: Response;
     } = {},
   ) => {
@@ -82,6 +83,23 @@ describe("LinearIssueSourceAdapter", () => {
         return responseByOperation.issueUpdate ?? new Response(JSON.stringify({
           data: {
             issueUpdate: { success: true, issue: { id: "lin_issue_03", state: { id: "state_done", name: "Done", type: "completed" } } },
+          },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (query.includes("LinearCompletedWorkflowState")) {
+        return responseByOperation.completedState ?? new Response(JSON.stringify({
+          data: {
+            issue: {
+              id: "lin_issue_03",
+              team: {
+                states: {
+                  nodes: [
+                    { id: "state_started", name: "In Progress", type: "started" },
+                    { id: "state_done", name: "Done", type: "completed" },
+                  ],
+                },
+              },
+            },
           },
         }), { status: 200, headers: { "content-type": "application/json" } });
       }
@@ -561,6 +579,98 @@ describe("LinearIssueSourceAdapter", () => {
     assert.equal(stored.status, "done");
   });
 
+  it("preserves rollback after Linear refresh observes a shipped task as done", async () => {
+    const queue = makeQueue();
+    const adapter = new LinearIssueSourceAdapter({ taskQueue: queue, now });
+    const existing = queue.createTask({
+      identifier: "linear:agentrail:issues/ENG-128",
+      title: "Shipped task",
+      description: "Existing shipped task",
+      status: "done",
+      priority: "medium",
+      assignee: { id: "agt_claudia", name: "Claudia" },
+      assigneeAgentId: "agt_claudia",
+      assignmentSource: "deterministic_rule",
+      links: { issue: "https://linear.app/agentrail/issue/ENG-128/shipped-task" },
+      context: { project: "ENG", goal: "Existing shipped task" },
+      availableActions: [],
+      shipOperation: {
+        id: "ghship_128",
+        status: "merged",
+        targetEnvironment: "github",
+        mode: "squash",
+        queuedAt: now().toISOString(),
+      },
+      source: {
+        provider: "linear",
+        linearIssueId: "lin_issue_128",
+        linearIdentifier: "ENG-128",
+        pullNumber: 128,
+        prUrl: "https://github.com/agentrail/sandbox/pull/128",
+      },
+    });
+
+    await adapter.ingest({
+      id: "lin_issue_128",
+      identifier: "ENG-128",
+      url: "https://linear.app/agentrail/issue/ENG-128/shipped-task",
+      title: "Shipped task",
+      description: "Existing shipped task",
+      state: { id: "state_done", name: "Done", type: "completed" },
+      team: { id: "team_01", key: "ENG", name: "Engineering" },
+      workspace: { id: "workspace_01", urlKey: "agentrail" },
+    }, "linear-shipped-rollback-preserve");
+
+    const stored = queue.getRawTask(existing.id);
+    assert.ok(stored);
+    assert.equal(stored.status, "done");
+    assert.deepEqual(stored.availableActions, ["rollback"]);
+    assert.equal(stored.shipOperation?.id, "ghship_128");
+  });
+
+  it("reconciles existing tasks instead of replaying stale Linear idempotency cache", async () => {
+    const queue = makeQueue();
+    const adapter = new LinearIssueSourceAdapter({ taskQueue: queue, now });
+    const payload = {
+      id: "lin_issue_129",
+      identifier: "ENG-129",
+      url: "https://linear.app/agentrail/issue/ENG-129/shipped-task",
+      title: "Shipped task",
+      description: "Existing shipped task",
+      state: { id: "state_done", name: "Done", type: "completed" },
+      team: { id: "team_01", key: "ENG", name: "Engineering" },
+      workspace: { id: "workspace_01", urlKey: "agentrail" },
+    };
+
+    const first = await adapter.ingest(payload, "linear-shipped-cache");
+    assert.deepEqual(first.availableActions, []);
+
+    const task = queue.getRawTask(first.taskId);
+    assert.ok(task);
+    queue.updateTask(task.id, {
+      availableActions: [],
+      shipOperation: {
+        id: "ghship_129",
+        status: "merged",
+        targetEnvironment: "github",
+        mode: "squash",
+        queuedAt: now().toISOString(),
+      },
+    });
+
+    const second = await adapter.ingest(payload, "linear-shipped-cache");
+    const stored = queue.getRawTask(first.taskId);
+    assert.ok(stored);
+    assert.equal(second.outcome, "updated");
+    assert.deepEqual(second.availableActions, ["rollback"]);
+    assert.deepEqual(stored.availableActions, ["rollback"]);
+    assert.equal(stored.shipOperation?.id, "ghship_129");
+    assert.deepEqual(
+      (queue.getIdempotencyEntry("linear-issue-intake:linear-shipped-cache")?.response as { availableActions?: unknown })?.availableActions,
+      ["rollback"],
+    );
+  });
+
   it("preserves the routed AgentRail assignee during signed Linear webhook updates", async () => {
     const queue = makeQueue();
     const secret = "linear-webhook-secret";
@@ -667,6 +777,7 @@ describe("LinearIssueSourceAdapter", () => {
     assert.equal(comment.data.commentId, "comment_01");
     assert.equal(update.data.issueId, "lin_issue_03");
     assert.equal(update.data.agentRailStatus, "done");
+    assert.equal(update.data.stateType, "completed");
     assert.equal(calls.length, 2);
     assert.equal(calls[0]!.url, "https://api.linear.app/graphql");
     assert.equal(calls[0]!.headers.authorization, "lin_api_key_test");
@@ -682,6 +793,100 @@ describe("LinearIssueSourceAdapter", () => {
       id: "lin_issue_03",
       input: { stateId: "state_done" },
     });
+  });
+
+  it("completes a Linear issue after AgentRail ships the linked PR", async () => {
+    const calls: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
+    const adapter = new LinearIssueSourceAdapter({
+      taskQueue: makeQueue(),
+      linearApiKey: "lin_api_key_test",
+      fetch: createMockLinearFetch(calls),
+    });
+
+    const result = await adapter.completeIssueAfterShip("lin_issue_03", {
+      prUrl: "https://github.com/agentrail/agentrail/pull/123",
+      prNumber: 123,
+      mergeCommitSha: "abc123",
+    });
+
+    assert.equal(result.data.issueId, "lin_issue_03");
+    assert.equal(result.data.stateId, "state_done");
+    assert.equal(result.data.stateName, "Done");
+    assert.equal(result.data.stateType, "completed");
+    assert.equal(result.data.agentRailStatus, "done");
+    assert.equal(result.data.commentId, "comment_01");
+    assert.equal(result.data.success, true);
+    assert.equal(calls.length, 3);
+    assert.match(String(calls[0]!.body.query), /LinearCompletedWorkflowState/);
+    assert.match(String(calls[1]!.body.query), /issueUpdate/);
+    assert.deepEqual(calls[1]!.body.variables, {
+      id: "lin_issue_03",
+      input: { stateId: "state_done" },
+    });
+    assert.match(String(calls[2]!.body.query), /commentCreate/);
+    assert.deepEqual(calls[2]!.body.variables, {
+      input: {
+        issueId: "lin_issue_03",
+        body: "AgentRail shipped this task.\n\nPR: https://github.com/agentrail/agentrail/pull/123\nMerge commit: abc123",
+      },
+    });
+  });
+
+  it("keeps post-ship Linear state sync when the shipped comment fails", async () => {
+    const calls: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
+    const adapter = new LinearIssueSourceAdapter({
+      taskQueue: makeQueue(),
+      linearApiKey: "lin_api_key_test",
+      fetch: createMockLinearFetch(calls, {
+        commentCreate: new Response(JSON.stringify({
+          data: null,
+          errors: [{ message: "Denied" }],
+        }), { status: 200, headers: { "content-type": "application/json" } }),
+      }),
+    });
+
+    const result = await adapter.completeIssueAfterShip("lin_issue_03", {
+      prUrl: "https://github.com/agentrail/agentrail/pull/123",
+      mergeCommitSha: "abc123",
+    });
+
+    assert.equal(result.data.issueId, "lin_issue_03");
+    assert.equal(result.data.stateId, "state_done");
+    assert.equal(result.data.stateName, "Done");
+    assert.equal(result.data.stateType, "completed");
+    assert.equal(result.data.agentRailStatus, "done");
+    assert.equal(result.data.commentId, null);
+    assert.equal(result.data.commentUrl, null);
+    assert.equal(result.data.success, true);
+    assert.equal(calls.length, 3);
+    assert.match(String(calls[0]!.body.query), /LinearCompletedWorkflowState/);
+    assert.match(String(calls[1]!.body.query), /issueUpdate/);
+    assert.match(String(calls[2]!.body.query), /commentCreate/);
+  });
+
+  it("does not post a shipped comment when post-ship Linear state update fails", async () => {
+    const calls: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
+    const adapter = new LinearIssueSourceAdapter({
+      taskQueue: makeQueue(),
+      linearApiKey: "lin_api_key_test",
+      fetch: createMockLinearFetch(calls, {
+        issueUpdate: new Response(JSON.stringify({
+          data: null,
+          errors: [{ message: "State update denied" }],
+        }), { status: 200, headers: { "content-type": "application/json" } }),
+      }),
+    });
+
+    await assert.rejects(
+      adapter.completeIssueAfterShip("lin_issue_03", {
+        prUrl: "https://github.com/agentrail/agentrail/pull/123",
+      }),
+      /Linear GraphQL error: 200/,
+    );
+
+    assert.equal(calls.length, 2);
+    assert.match(String(calls[0]!.body.query), /LinearCompletedWorkflowState/);
+    assert.match(String(calls[1]!.body.query), /issueUpdate/);
   });
 
   it("surfaces Linear GraphQL errors for outbound mutations", async () => {

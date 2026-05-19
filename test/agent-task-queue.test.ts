@@ -145,6 +145,61 @@ test("shipTask delegates to provider and records shipped task state", async () =
   assert.equal(calls.length, 1);
 });
 
+test("shipTask still records shipped task state when post-ship hook fails", async () => {
+  const eventStore = new TaskEventStore({ now });
+  const calls: string[] = [];
+  const queue = new AgentTaskQueue({
+    now,
+    eventStore,
+    delegate: {
+      async shipTask() {
+        calls.push("ship");
+        return {
+          data: {
+            operationId: "ghship_after_hook_failure",
+            status: "merged",
+            mergeCommitSha: "merge-sha-after-hook-failure",
+          },
+          availableActions: ["rollback"],
+        };
+      },
+      async afterShipTask() {
+        calls.push("afterShip");
+        throw new Error("Linear comment failed");
+      },
+    },
+  });
+  const task = queue.createTask({
+    identifier: "SHIP-HOOK-FAIL-1",
+    title: "Ship task state despite hook failure",
+    description: "Exercise provider-backed shipping when post-ship sync fails.",
+    status: "in_review",
+    assignee: { id: "agt_runner", name: "Runner" },
+    assigneeAgentId: "agt_runner",
+    availableActions: ["ship", "view_ci_status", "view_review_feedback"],
+    source: {
+      provider: "linear",
+      linearIssueId: "lin_issue_hook_failure",
+      pullNumber: 321,
+    },
+  });
+
+  const response = await queue.shipTask(task.id, { mergeMethod: "squash" }, "ship-hook-fail-1");
+  const updated = queue.getRawTask(task.id);
+
+  assert.equal((response as any).data.operationId, "ghship_after_hook_failure");
+  assert.deepEqual(calls, ["ship", "afterShip"]);
+  assert.equal(updated?.status, "done");
+  assert.deepEqual(updated?.availableActions, ["rollback"]);
+  assert.equal(updated?.shipOperation?.id, "ghship_after_hook_failure");
+  assert.equal(updated?.source?.mergedSha, "merge-sha-after-hook-failure");
+  assert.equal(eventStore.events.at(-1)?.type, "task.shipped");
+
+  const replay = await queue.shipTask(task.id, { mergeMethod: "squash" }, "ship-hook-fail-1");
+  assert.equal((replay as any).data.operationId, "ghship_after_hook_failure");
+  assert.deepEqual(calls, ["ship", "afterShip"]);
+});
+
 test("blockTaskAwaitingUser blocks in-review tasks after managed runner policy violations", async () => {
   const eventStore = new TaskEventStore({ now });
   const queue = new AgentTaskQueue({ now, eventStore });

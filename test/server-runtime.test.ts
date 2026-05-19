@@ -282,6 +282,174 @@ test("buildRuntime ship adapter merges through GitHub and records shipped task s
   }
 });
 
+test("buildRuntime syncs Linear state and PR comment after shipping a Linear-backed task", async () => {
+  const originalFetch = globalThis.fetch;
+  const calls: Array<{ href: string; method: string; operation: string }> = [];
+  globalThis.fetch = (async (url: string | URL, options?: RequestInit) => {
+    const href = String(url);
+    const method = options?.method ?? "GET";
+    if (href === "https://api.github.com/repos/oxnw/agentrail-e2e-sandbox/pulls/99") {
+      calls.push({ href, method, operation: "github_pr" });
+      assert.equal((options?.headers as Record<string, string> | undefined)?.authorization, "Bearer ghs_test");
+      return new Response(JSON.stringify({
+        number: 99,
+        html_url: "https://github.com/oxnw/agentrail-e2e-sandbox/pull/99",
+        state: "open",
+        merged: false,
+        mergeable: true,
+        mergeable_state: "clean",
+        head: { ref: "agentrail/linear-ship", sha: "linear-head-sha" },
+        base: { ref: "main" },
+      }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (href === "https://api.github.com/repos/oxnw/agentrail-e2e-sandbox/commits/linear-head-sha/status") {
+      calls.push({ href, method, operation: "github_status" });
+      assert.equal((options?.headers as Record<string, string> | undefined)?.authorization, "Bearer ghs_test");
+      return new Response(JSON.stringify({ state: "success" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (href === "https://api.github.com/repos/oxnw/agentrail-e2e-sandbox/pulls/99/merge") {
+      calls.push({ href, method, operation: "github_merge" });
+      assert.equal(method, "PUT");
+      assert.equal((options?.headers as Record<string, string> | undefined)?.authorization, "Bearer ghs_test");
+      return new Response(JSON.stringify({ sha: "linear-merge-sha", merged: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (href === "https://api.github.com/repos/oxnw/agentrail-e2e-sandbox/issues/undefined") {
+      calls.push({ href, method, operation: "github_missing_issue" });
+      return new Response(JSON.stringify({ message: "Not Found" }), {
+        status: 404,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (href === "https://api.linear.app/graphql") {
+      const body = JSON.parse(String(options?.body ?? "{}")) as { query?: string; variables?: Record<string, unknown> };
+      const query = String(body.query ?? "");
+      assert.equal((options?.headers as Record<string, string> | undefined)?.authorization, "lin_api_key_test");
+      if (query.includes("LinearCompletedWorkflowState")) {
+        calls.push({ href, method, operation: "linear_completed_state" });
+        return new Response(JSON.stringify({
+          data: {
+            issue: {
+              id: "lin_issue_57",
+              team: {
+                states: {
+                  nodes: [
+                    { id: "lin_state_todo", name: "Todo", type: "unstarted" },
+                    { id: "lin_state_done", name: "Done", type: "completed" },
+                  ],
+                },
+              },
+            },
+          },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (query.includes("LinearIssueUpdate")) {
+        calls.push({ href, method, operation: "linear_issue_update" });
+        assert.deepEqual(body.variables, {
+          id: "lin_issue_57",
+          input: { stateId: "lin_state_done" },
+        });
+        return new Response(JSON.stringify({
+          data: {
+            issueUpdate: {
+              success: true,
+              issue: {
+                id: "lin_issue_57",
+                state: { id: "lin_state_done", name: "Done", type: "completed" },
+              },
+            },
+          },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      if (query.includes("LinearCommentCreate")) {
+        calls.push({ href, method, operation: "linear_comment_create" });
+        assert.match(String((body.variables?.input as any)?.body), /https:\/\/github\.com\/oxnw\/agentrail-e2e-sandbox\/pull\/99/u);
+        assert.match(String((body.variables?.input as any)?.body), /linear-merge-sha/u);
+        return new Response(JSON.stringify({
+          data: {
+            commentCreate: {
+              success: true,
+              comment: { id: "lin_comment_57", url: "https://linear.app/comment/57" },
+            },
+          },
+        }), { status: 200, headers: { "content-type": "application/json" } });
+      }
+    }
+    throw new Error(`Unexpected fetch URL: ${href}`);
+  }) as typeof globalThis.fetch;
+
+  try {
+    const runtime = buildRuntime({
+      githubToken: "ghs_test",
+      githubMode: "real",
+      circleciToken: null,
+      linearApiKey: "lin_api_key_test",
+      linearMode: "real",
+      now,
+      eventStore: new TaskEventStore({ now }),
+      publicBaseUrl: "http://127.0.0.1:3144",
+      repos: [{
+        path: "/tmp/agentrail-e2e-sandbox",
+        slug: "oxnw/agentrail-e2e-sandbox",
+        defaultBranch: "main",
+      }],
+    });
+    const task = runtime.taskLifecycleStore.createTask({
+      identifier: "linear:tsting:issues/TES-57",
+      title: "Ship Linear issue",
+      assignee: { id: "agt_test", name: "Test Agent" },
+      assigneeAgentId: "agt_test",
+      status: "in_review",
+      availableActions: ["ship", "view_ci_status", "view_review_feedback"],
+      ciStatus: "passed",
+      source: {
+        provider: "linear",
+        linearIssueId: "lin_issue_57",
+        linearIdentifier: "TES-57",
+        workflowStateId: "lin_state_todo",
+        workflowStateName: "Todo",
+        workflowStateType: "unstarted",
+        owner: "oxnw",
+        repo: "agentrail-e2e-sandbox",
+        pullNumber: 99,
+        prUrl: "https://github.com/oxnw/agentrail-e2e-sandbox/pull/99",
+        branch: "agentrail/linear-ship",
+        baseBranch: "main",
+        headSha: "linear-head-sha",
+      },
+    });
+
+    const response = await runtime.taskLifecycleStore.shipTask(task.id, { mergeMethod: "squash" }, "runtime-linear-ship");
+    const updated = runtime.taskLifecycleStore.getRawTask(task.id);
+
+    assert.equal((response as any).data.operationId, "ghship_99");
+    assert.equal(updated?.status, "done");
+    assert.equal(updated?.source?.mergedSha, "linear-merge-sha");
+    assert.equal(updated?.source?.workflowStateId, "lin_state_done");
+    assert.equal(updated?.source?.workflowStateName, "Done");
+    assert.equal(updated?.source?.workflowStateType, "completed");
+    assert.deepEqual(calls.map((call) => call.operation), [
+      "github_pr",
+      "github_status",
+      "github_merge",
+      "github_missing_issue",
+      "linear_completed_state",
+      "linear_issue_update",
+      "linear_comment_create",
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("fetchAllGitHubIssues follows Link header pagination", async () => {
   const originalFetch = globalThis.fetch;
   const calls: string[] = [];

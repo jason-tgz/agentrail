@@ -18,6 +18,12 @@ export interface AgentTaskQueueOptions {
 export interface TaskLifecycleDelegate {
   submitTask?(taskId: string, payload: unknown, idempotencyKey: string | undefined): Promise<unknown>;
   shipTask?(taskId: string, payload: unknown, idempotencyKey: string | undefined): Promise<unknown>;
+  afterShipTask?(params: {
+    task: TaskRecord;
+    payload: unknown;
+    idempotencyKey: string | undefined;
+    response: unknown;
+  }): Promise<{ sourcePatch?: Partial<NonNullable<TaskRecord["source"]>> } | null | undefined>;
   rollbackTask?(taskId: string, payload: unknown, idempotencyKey: string | undefined): Promise<unknown>;
 }
 
@@ -649,6 +655,22 @@ export class AgentTaskQueue {
     }
 
     const response = await this.delegate.shipTask(taskId, payload, idempotencyKey);
+    let postShip: { sourcePatch?: Partial<NonNullable<TaskRecord["source"]>> } | null | undefined = null;
+    if (this.delegate.afterShipTask) {
+      try {
+        postShip = await this.delegate.afterShipTask({ task, payload, idempotencyKey, response });
+      } catch (error) {
+        logNarrative({
+          title: "Post-Ship Hook Failed",
+          message: `Task ${taskId} shipped, but post-ship synchronization failed.`,
+          operation: "task_after_ship_failed",
+          taskId,
+          details: {
+            error: error instanceof Error ? error.message : String(error),
+          },
+        });
+      }
+    }
     const responseObject = asObject(response) ?? {};
     const responseData = asObject(responseObject.data) ?? {};
     const payloadObject = asObject(payload) ?? {};
@@ -665,6 +687,7 @@ export class AgentTaskQueue {
       ? {
           ...task.source,
           ...(mergedSha ? { mergedSha } : {}),
+          ...(postShip?.sourcePatch ?? {}),
         }
       : undefined;
     const previousStatus = task.status;

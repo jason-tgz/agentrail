@@ -200,6 +200,7 @@ test("POST /providers/linear/tasks/{taskId}/workflow-state syncs Linear and upda
           issueId,
           stateId,
           stateName: "Done",
+          stateType: "completed",
           agentRailStatus: "done",
           success: true,
         },
@@ -240,6 +241,7 @@ test("POST /providers/linear/tasks/{taskId}/workflow-state syncs Linear and upda
   assert.deepEqual(stored.availableActions, []);
   assert.equal(stored.source.workflowStateId, "lin_state_done");
   assert.equal(stored.source.workflowStateName, "Done");
+  assert.equal(stored.source.workflowStateType, "completed");
 });
 
 test("POST /providers/linear/tasks/{taskId}/workflow-state leaves the local task unchanged when Linear rejects the mutation", async (t) => {

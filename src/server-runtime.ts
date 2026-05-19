@@ -21,7 +21,7 @@ import type { TaskRecord } from "./task-store.ts";
 
 export type GitHubIssueImportMode = "from_now" | "backfill";
 
-type LinearIssueRuntimeAdapter = Pick<LinearIssueSourceAdapter, "ingest" | "createComment" | "updateIssueState" | "importIssue" | "refreshIssue"> & {
+type LinearIssueRuntimeAdapter = Pick<LinearIssueSourceAdapter, "ingest" | "createComment" | "updateIssueState" | "completeIssueAfterShip" | "importIssue" | "refreshIssue"> & {
   receiveWebhook?: LinearIssueSourceAdapter["receiveWebhook"];
 };
 
@@ -97,6 +97,7 @@ export function buildRuntime({
   const routingAuditStorePath = process.env.AGENTRAIL_ROUTING_AUDIT_STORE_PATH || undefined;
   const providerCursorStorePath = process.env.AGENTRAIL_PROVIDER_CURSOR_STORE_PATH || undefined;
   let agentQueue: AgentTaskQueue;
+  let linearIssueSourceAdapter: LinearIssueSourceAdapter;
   const submitAdapter = hasGitHubRuntime
     ? new GitHubSubmitAdapter({
         githubToken: githubToken!,
@@ -116,6 +117,11 @@ export function buildRuntime({
             submitAdapter.submitTask(taskId, payload, idempotencyKey),
           shipTask: (taskId, payload, idempotencyKey) =>
             submitAdapter.shipTask(taskId, payload, idempotencyKey),
+          afterShipTask: (params) =>
+            syncLinearIssueAfterShip({
+              ...params,
+              linearIssueSourceAdapter,
+            }),
         }
       : null,
   });
@@ -149,7 +155,7 @@ export function buildRuntime({
     repos,
     now,
   });
-  const linearIssueSourceAdapter = new LinearIssueSourceAdapter({
+  linearIssueSourceAdapter = new LinearIssueSourceAdapter({
     taskQueue: agentQueue,
     routingControlPlane,
     routingMode: "required",
@@ -287,7 +293,71 @@ function buildLinearIssueRuntimeAdapter(
     refreshIssue: linearIssueSourceAdapter.refreshIssue.bind(linearIssueSourceAdapter),
     createComment: linearIssueSourceAdapter.createComment.bind(linearIssueSourceAdapter),
     updateIssueState: linearIssueSourceAdapter.updateIssueState.bind(linearIssueSourceAdapter),
+    completeIssueAfterShip: linearIssueSourceAdapter.completeIssueAfterShip.bind(linearIssueSourceAdapter),
   };
+}
+
+async function syncLinearIssueAfterShip({
+  task,
+  response,
+  linearIssueSourceAdapter,
+}: {
+  task: TaskRecord;
+  payload: unknown;
+  idempotencyKey: string | undefined;
+  response: unknown;
+  linearIssueSourceAdapter: LinearIssueSourceAdapter;
+}): Promise<{ sourcePatch?: Partial<NonNullable<TaskRecord["source"]>> } | null> {
+  if (task.source?.provider !== "linear" || typeof task.source.linearIssueId !== "string" || task.source.linearIssueId.length === 0) {
+    return null;
+  }
+
+  const responseData = isRecord(response) && isRecord(response.data) ? response.data : {};
+  try {
+    const syncResult = await linearIssueSourceAdapter.completeIssueAfterShip(task.source.linearIssueId, {
+      prUrl: stringOrNull(responseData.prUrl) ?? task.source.prUrl ?? null,
+      prNumber: numberOrNull(responseData.prNumber) ?? task.source.pullNumber ?? null,
+      mergeCommitSha: stringOrNull(responseData.mergeCommitSha) ?? stringOrNull(responseData.mergedSha) ?? null,
+    });
+    const syncData: Record<string, unknown> = isRecord(syncResult.data) ? syncResult.data : {};
+    if (syncData.success !== true) {
+      logOperatorNotice({
+        title: "Linear sync warning",
+        message: `Shipped ${task.identifier}, but Linear did not confirm the post-ship sync.`,
+        kind: "warning",
+      });
+      logNarrative({
+        title: "Linear Sync Warning",
+        message: `Post-ship Linear sync did not confirm success for ${task.identifier}.`,
+        operation: "linear_post_ship_sync_unconfirmed",
+        taskId: task.id,
+        provider: "linear",
+      });
+    }
+    const sourcePatch: Partial<NonNullable<TaskRecord["source"]>> = {};
+    const stateId = stringOrNull(syncData.stateId);
+    const stateName = stringOrNull(syncData.stateName);
+    const stateType = stringOrNull(syncData.stateType);
+    if (stateId) sourcePatch.workflowStateId = stateId;
+    if (stateName) sourcePatch.workflowStateName = stateName;
+    if (stateType) sourcePatch.workflowStateType = stateType;
+    return Object.keys(sourcePatch).length > 0 ? { sourcePatch } : null;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    logOperatorNotice({
+      title: "Linear sync warning",
+      message: `Shipped ${task.identifier}, but Linear post-ship sync failed: ${message}`,
+      kind: "warning",
+    });
+    logNarrative({
+      title: "Linear Sync Warning",
+      message: `Post-ship Linear sync failed for ${task.identifier}: ${message}`,
+      operation: "linear_post_ship_sync_failed",
+      taskId: task.id,
+      provider: "linear",
+    });
+    return null;
+  }
 }
 
 function buildDeliveryController({
@@ -863,6 +933,14 @@ function extractReviewDecision(body: unknown): {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+function stringOrNull(value: unknown): string | null {
+  return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+function numberOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 function firstFailureHeadline(failureSummaries: unknown): string | null {
