@@ -463,6 +463,39 @@ test("submitTask treats resolved blocker retries as fix submissions", async () =
   assert.deepEqual(updated?.availableActions, ["view_ci_status", "view_review_feedback"]);
 });
 
+test("submitTask completes setup verification without requiring a submit delegate", async () => {
+  const eventStore = new TaskEventStore({ now });
+  const queue = new AgentTaskQueue({ now, eventStore });
+  const task = queue.createTask({
+    identifier: "LOCAL-SETUP-AGT-RUNNER",
+    title: "Verify setup",
+    description: "Setup verification smoke task.",
+    status: "in_progress",
+    assignee: { id: "agt_runner", name: "Runner" },
+    assigneeAgentId: "agt_runner",
+    availableActions: ["submit"],
+    source: {
+      provider: "agentrail_setup",
+      owner: "oxnw",
+      repo: "agentrail",
+    },
+  });
+
+  const response = await queue.submitTask(task.id, {
+    summary: "Setup verification completed.",
+    checks: [{ name: "agentrail run current", status: "passed" }],
+  }, "submit-setup-verification");
+
+  assert.equal((response as { data?: { status?: string } }).data?.status, "done");
+  const updated = queue.getRawTask(task.id);
+  assert.equal(updated?.status, "done");
+  assert.equal(updated?.latestSubmissionId, `setup_${task.id}`);
+  assert.deepEqual(updated?.availableActions, []);
+  assert.equal(updated?.submissions.at(-1)?.summary, "Setup verification completed.");
+  assert.equal(eventStore.events.at(-1)?.type, "task.updated");
+  assert.deepEqual(eventStore.events.at(-1)?.data.changedFields, ["submissions", "latestSubmissionId", "status", "availableActions", "updatedAt"]);
+});
+
 test("projectReviewState ignores requested changes older than the latest submission", async () => {
   const eventStore = new TaskEventStore({ now });
   const queue = new AgentTaskQueue({ now, eventStore });

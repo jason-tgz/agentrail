@@ -519,12 +519,6 @@ export class AgentTaskQueue {
       });
     }
 
-    if (!this.delegate?.submitTask) {
-      throw new TaskLifecycleError(501, "not_implemented", "Task submission is not supported by the current runtime configuration.", {
-        availableActions: ["list_my_tasks"],
-      });
-    }
-
     const key = `submit:${idempotencyKey}`;
     const fingerprint = JSON.stringify(payload);
     const existing = this.store.getIdempotencyEntry(key);
@@ -540,11 +534,23 @@ export class AgentTaskQueue {
       return structuredClone(existing.response);
     }
 
+    const task = this.store.getTask(taskId);
+    if (task?.source?.provider === "agentrail_setup") {
+      const response = await this.submitSetupVerificationTask(task, payload);
+      this.store.setIdempotencyEntry(key, { fingerprint, response: structuredClone(response) });
+      return response;
+    }
+
+    if (!this.delegate?.submitTask) {
+      throw new TaskLifecycleError(501, "not_implemented", "Task submission is not supported by the current runtime configuration.", {
+        availableActions: ["list_my_tasks"],
+      });
+    }
+
     const response = await this.delegate.submitTask(taskId, payload, idempotencyKey);
     const responseData = (response as any)?.data;
 
     // Persist PR metadata onto the live task record
-    const task = this.store.getTask(taskId);
     if (task && responseData?.submissionId) {
       const previousStatus = task.status;
       const payloadObject = asObject(payload) ?? {};
@@ -613,6 +619,65 @@ export class AgentTaskQueue {
 
     this.store.setIdempotencyEntry(key, { fingerprint, response: structuredClone(response) });
     return response;
+  }
+
+  private async submitSetupVerificationTask(task: TaskRecord, payload: unknown) {
+    if (!task.availableActions.includes("submit")) {
+      throw new TaskLifecycleError(409, "conflict", "Setup verification task is not ready for submission.", {
+        currentStatus: task.status,
+        availableActions: task.availableActions,
+      });
+    }
+
+    const payloadObject = asObject(payload) ?? {};
+    const submittedAt = this.now().toISOString();
+    const submissionId = `setup_${task.id}`;
+    const newSubmission = {
+      id: submissionId,
+      summary: typeof payloadObject.summary === "string" ? payloadObject.summary : "",
+      artifacts: Array.isArray(payloadObject.artifacts) ? payloadObject.artifacts : [],
+      checks: Array.isArray(payloadObject.checks) ? payloadObject.checks : [],
+      notes: typeof payloadObject.notes === "string" ? payloadObject.notes : null,
+      submittedAt,
+      prUrl: null,
+      prNumber: null,
+      branch: null,
+      baseBranch: null,
+      headSha: null,
+    };
+    const previousStatus = task.status;
+    const updated = this.store.updateTask(task.id, {
+      submissions: [...task.submissions, newSubmission],
+      latestSubmissionId: submissionId,
+      status: "done",
+      availableActions: [],
+      ciStatus: null,
+      ci: null,
+      reviewOutcome: null,
+      updatedAt: submittedAt,
+    });
+    if (!updated) {
+      throw new TaskLifecycleError(404, "not_found", "Task not found.", {
+        availableActions: ["list_my_tasks"],
+      });
+    }
+
+    await this.appendTaskUpdatedEvent(updated, {
+      previousStatus,
+      summary: "Setup verification completed.",
+      changedFields: ["submissions", "latestSubmissionId", "status", "availableActions", "updatedAt"],
+    });
+
+    return {
+      data: {
+        taskId: task.id,
+        submissionId,
+        status: "done",
+        acceptedAt: submittedAt,
+        availableActions: [],
+      },
+      availableActions: [],
+    };
   }
 
   async shipTask(taskId: string, payload: unknown, idempotencyKey: string | undefined) {

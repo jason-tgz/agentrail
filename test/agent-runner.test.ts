@@ -453,7 +453,7 @@ test("agent run waits on task events instead of sleeping and polling when idle",
 
   assert.equal(exitCode, 0, stderr.toString());
   assert.equal(streamRequests, 1);
-  assert.equal(mineRequests, 6);
+  assert.equal(mineRequests, 8);
   assert.ok(injectedTaskId);
   assert.equal(harness.taskQueue.getRawTask(injectedTaskId)?.status, "in_review");
 });
@@ -1395,6 +1395,200 @@ test("agent run skips setup verification tasks and starts real assigned work ins
   assert.equal(harness.taskQueue.getRawTask(realTask.id)?.status, "in_review");
 });
 
+test("agent run starts setup verification when no normal task is runnable", async (t) => {
+  const repoRoot = await mkdtemp(path.join(os.tmpdir(), "agentrail-agent-run-setup-fallback-"));
+  const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
+  const harness = await createHarness();
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+  const previousHome = process.env.AGENTRAIL_HOME;
+  process.env.AGENTRAIL_HOME = homePath;
+
+  t.after(async () => {
+    await rm(repoRoot, { recursive: true, force: true });
+    await rm(homePath, { recursive: true, force: true });
+    if (previousHome === undefined) delete process.env.AGENTRAIL_HOME;
+    else process.env.AGENTRAIL_HOME = previousHome;
+    await harness.close();
+  });
+
+  await writeSetupRepo(repoRoot, homePath, harness.baseUrl, false);
+  const setupTask = harness.taskQueue.createTask({
+    identifier: "LOCAL-SETUP-AGT-RUNNER",
+    title: "Setup verification",
+    assignee: { id: "agt_runner", name: "Runner" },
+    assigneeAgentId: "agt_runner",
+    status: "todo",
+    availableActions: ["start"],
+    source: {
+      provider: "agentrail_setup",
+      owner: "oxnw",
+      repo: "agentrail",
+    },
+  });
+  await writeAgentEnv(homePath, {
+    AGENTRAIL_BASE_URL: harness.baseUrl,
+    AGENTRAIL_API_KEY: harness.apiKey,
+    AGENTRAIL_AGENT_ID: "agt_runner",
+    AGENTRAIL_AGENT_RUNNER: "codex",
+    AGENTRAIL_MAX_CONCURRENT_TASKS: "1",
+    AGENTRAIL_REPO_ALLOWLIST: "oxnw/agentrail",
+  });
+
+  const exitCode = await runCli(["agent", "run", "--once"], {
+    cwd: repoRoot,
+    stdout,
+    stderr,
+    agentRunner: {
+      prepareWorktree: async ({ worktreePath }) => {
+        await initGitWorktree(worktreePath);
+      },
+      launchRunner: async ({ logPath, handoffPath }) => {
+        assert.ok(handoffPath, "handoffPath must be defined");
+        await writeFile(logPath, "setup fallback ran\n", "utf8");
+        await writeAgentRailHandoff(handoffPath, {
+          target: "agentrail",
+          summary: "Setup verification completed.",
+          checks: [
+            {
+              name: "agentrail run current",
+              status: "passed",
+              summary: "Setup task was visible to the run.",
+            },
+          ],
+          artifacts: [],
+        });
+        return {
+          status: "succeeded",
+          exitCode: 0,
+          summary: "Setup fallback ran.",
+        };
+      },
+      publishBranch: async () => {
+        throw new Error("setup fallback should not publish a branch");
+      },
+    },
+  });
+
+  assert.equal(exitCode, 0, stderr.toString());
+  const storedTask = harness.taskQueue.getRawTask(setupTask.id);
+  assert.equal(storedTask?.status, "done");
+  assert.equal(storedTask?.latestSubmissionId, `setup_${setupTask.id}`);
+  assert.deepEqual(storedTask?.availableActions, []);
+});
+
+test("agent run fetches later task pages before deciding the queue is empty", async (t) => {
+  const repoRoot = await mkdtemp(path.join(os.tmpdir(), "agentrail-agent-run-queue-pages-"));
+  const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
+  const harness = await createHarness({
+    submitTask: async (taskId, payload) => {
+      const pullRequest = readPullRequestPayload(payload);
+      return {
+        data: {
+          taskId,
+          submissionId: "sub_paginated_queue",
+          prUrl: "https://github.com/oxnw/agentrail/pull/164",
+          prNumber: 164,
+          head: pullRequest?.head,
+          base: pullRequest?.base,
+          headSha: pullRequest?.headSha,
+        },
+        availableActions: ["view_ci_status", "view_review_feedback"],
+      };
+    },
+  });
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+  const previousHome = process.env.AGENTRAIL_HOME;
+  process.env.AGENTRAIL_HOME = homePath;
+
+  t.after(async () => {
+    await rm(repoRoot, { recursive: true, force: true });
+    await rm(homePath, { recursive: true, force: true });
+    if (previousHome === undefined) delete process.env.AGENTRAIL_HOME;
+    else process.env.AGENTRAIL_HOME = previousHome;
+    await harness.close();
+  });
+
+  await writeSetupRepo(repoRoot, homePath, harness.baseUrl, false);
+  for (let index = 0; index < 101; index += 1) {
+    const hour = 12 + Math.floor(index / 60);
+    const minute = index % 60;
+    const waitingTask = harness.taskQueue.createTask({
+      identifier: `AGEA-WAITING-${index}`,
+      title: `Waiting task ${index}`,
+      assignee: { id: "agt_runner", name: "Runner" },
+      assigneeAgentId: "agt_runner",
+      status: "todo",
+      availableActions: [],
+    });
+    harness.taskQueue.updateTask(waitingTask.id, {
+      updatedAt: `2026-05-09T${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}:00.000Z`,
+    });
+  }
+  const readyTask = harness.taskQueue.createTask({
+    identifier: "AGEA-PAGINATED-READY",
+    title: "Ready task on a later page",
+    assignee: { id: "agt_runner", name: "Runner" },
+    assigneeAgentId: "agt_runner",
+    status: "todo",
+    availableActions: ["start"],
+  });
+  harness.taskQueue.updateTask(readyTask.id, {
+    updatedAt: "2026-05-09T10:00:00.000Z",
+  });
+  await writeAgentEnv(homePath, {
+    AGENTRAIL_BASE_URL: harness.baseUrl,
+    AGENTRAIL_API_KEY: harness.apiKey,
+    AGENTRAIL_AGENT_ID: "agt_runner",
+    AGENTRAIL_AGENT_RUNNER: "codex",
+    AGENTRAIL_MAX_CONCURRENT_TASKS: "1",
+    AGENTRAIL_REPO_ALLOWLIST: "oxnw/agentrail",
+  });
+
+  let fetchedTodoWithCursor = false;
+  const fetchWithPageTracking: typeof globalThis.fetch = async (input, init) => {
+    const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+    if (url.pathname === "/tasks/mine" && url.searchParams.get("status") === "todo" && url.searchParams.has("cursor")) {
+      fetchedTodoWithCursor = true;
+    }
+    return globalThis.fetch(input, init);
+  };
+
+  const exitCode = await runCli(["agent", "run", "--once"], {
+    cwd: repoRoot,
+    stdout,
+    stderr,
+    agentRunner: {
+      fetch: fetchWithPageTracking,
+      prepareWorktree: async ({ worktreePath }) => {
+        await initGitWorktree(worktreePath);
+      },
+      launchRunner: async ({ logPath, handoffPath, worktreePath }) => {
+        assert.ok(handoffPath, "handoffPath must be defined");
+        await writeFile(logPath, "paginated queue completed\n", "utf8");
+        await writeFile(path.join(worktreePath, "README.md"), "paginated queue completed\n", "utf8");
+        const commitSha = commitAll(worktreePath, "paginated queue change");
+        await writeAgentRailHandoff(handoffPath, {
+          target: "agentrail",
+          summary: "Paginated queue task completed.",
+          commitSha,
+        });
+        return {
+          status: "succeeded",
+          exitCode: 0,
+          summary: "Paginated queue task completed.",
+        };
+      },
+      publishBranch: async () => {},
+    },
+  });
+
+  assert.equal(exitCode, 0, stderr.toString());
+  assert.equal(fetchedTodoWithCursor, true);
+  assert.equal(harness.taskQueue.getRawTask(readyTask.id)?.status, "in_review");
+});
+
 test("agent run consumes a completion handoff reported through the managed local report file", async (t) => {
   const repoRoot = await mkdtemp(path.join(os.tmpdir(), "agentrail-agent-run-api-report-"));
   const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
@@ -2239,8 +2433,86 @@ test("agent run respects max concurrent task capacity from the agent env", async
   });
 
   assert.equal(exitCode, 0, stderr.toString());
-  assert.match(stdout.toString(), /capacity_reached/);
+  const body = JSON.parse(stdout.toString());
+  assert.equal(body.status, "idle");
+  assert.equal(body.reason, "capacity_reached");
+  assert.equal(body.queue.capacity, 1);
+  assert.equal(body.queue.activeRuns, 1);
+  assert.equal(body.queue.openSlots, 0);
+  assert.equal(body.queue.runnable, 1);
+  assert.equal(body.queue.selected, 0);
   assert.equal(harness.taskQueue.getRawTask(task.id)?.status, "todo");
+});
+
+test("agent run --once --json includes queue visibility when no tasks are runnable", async (t) => {
+  const repoRoot = await mkdtemp(path.join(os.tmpdir(), "agentrail-agent-run-queue-visible-"));
+  const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
+  const harness = await createHarness();
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+  const previousHome = process.env.AGENTRAIL_HOME;
+  process.env.AGENTRAIL_HOME = homePath;
+
+  t.after(async () => {
+    await rm(repoRoot, { recursive: true, force: true });
+    await rm(homePath, { recursive: true, force: true });
+    if (previousHome === undefined) delete process.env.AGENTRAIL_HOME;
+    else process.env.AGENTRAIL_HOME = previousHome;
+    await harness.close();
+  });
+
+  await writeSetupRepo(repoRoot, homePath, harness.baseUrl, false);
+  harness.taskQueue.createTask({
+    identifier: "AGEA-WAITING-001",
+    title: "Waiting for review",
+    assignee: { id: "agt_runner", name: "Runner" },
+    assigneeAgentId: "agt_runner",
+    status: "in_review",
+    availableActions: ["view_ci_status", "view_review_feedback"],
+  });
+  harness.taskQueue.createTask({
+    identifier: "AGEA-BLOCKED-001",
+    title: "Blocked task",
+    assignee: { id: "agt_runner", name: "Runner" },
+    assigneeAgentId: "agt_runner",
+    status: "blocked",
+    availableActions: ["resolve_blocker"],
+  });
+  await writeAgentEnv(homePath, {
+    AGENTRAIL_BASE_URL: harness.baseUrl,
+    AGENTRAIL_API_KEY: harness.apiKey,
+    AGENTRAIL_AGENT_ID: "agt_runner",
+    AGENTRAIL_AGENT_RUNNER: "codex",
+    AGENTRAIL_MAX_CONCURRENT_TASKS: "1",
+    AGENTRAIL_REPO_ALLOWLIST: "oxnw/agentrail",
+  });
+
+  const exitCode = await runCli(["agent", "run", "--once", "--json"], {
+    cwd: repoRoot,
+    stdout,
+    stderr,
+    agentRunner: {
+      prepareWorktree: async () => {
+        throw new Error("prepareWorktree should not be called when no tasks are runnable");
+      },
+      launchRunner: async () => {
+        throw new Error("launchRunner should not be called when no tasks are runnable");
+      },
+    },
+  });
+
+  assert.equal(exitCode, 0, stderr.toString());
+  const body = JSON.parse(stdout.toString());
+  assert.equal(body.status, "idle");
+  assert.equal(body.reason, "no_tasks");
+  assert.equal(body.queue.capacity, 1);
+  assert.equal(body.queue.activeRuns, 0);
+  assert.equal(body.queue.openSlots, 1);
+  assert.equal(body.queue.runnable, 0);
+  assert.equal(body.queue.selected, 0);
+  assert.equal(body.queue.blocked, 1);
+  assert.equal(body.queue.waitingExternal, 1);
+  assert.match(body.queue.topWaitingReason, /no runner work action|blocked awaiting user action/);
 });
 
 test("agent run reclaims a stale active run and starts the task again", async (t) => {

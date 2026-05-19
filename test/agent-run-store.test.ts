@@ -71,6 +71,10 @@ test("AgentRunStore filters and counts active runs", () => {
   const store = new AgentRunStore();
   store.createRun(makeRun("run_active", "running"));
   store.createRun({
+    ...makeRun("run_starting", "starting"),
+    taskId: "tsk_starting",
+  });
+  store.createRun({
     ...makeRun("run_other", "awaiting_user"),
     taskId: "tsk_456",
   });
@@ -78,13 +82,28 @@ test("AgentRunStore filters and counts active runs", () => {
     ...makeRun("run_done", "failed"),
     taskId: "tsk_789",
   });
+  store.createRun({
+    ...makeRun("run_succeeded", "succeeded"),
+    taskId: "tsk_succeeded",
+  });
+  store.createRun({
+    ...makeRun("run_cancelled", "cancelled"),
+    taskId: "tsk_cancelled",
+  });
 
-  assert.equal(store.countActiveRuns("agt_claudia"), 1);
+  assert.equal(store.countActiveRuns("agt_claudia"), 2);
+  assert.equal(store.findActiveRunByTask("agt_claudia", "tsk_starting")?.runId, "run_starting");
   assert.equal(store.findActiveRunByTask("agt_claudia", "tsk_456"), null);
   assert.equal(store.findActiveRunByTask("agt_claudia", "tsk_789"), null);
+  assert.equal(store.findActiveRunByTask("agt_claudia", "tsk_succeeded"), null);
+  assert.equal(store.findActiveRunByTask("agt_claudia", "tsk_cancelled"), null);
   assert.deepEqual(
     store.listRuns({ status: "failed" }).map((run) => run.runId),
     ["run_done"],
+  );
+  assert.deepEqual(
+    store.listRuns({ status: "cancelled" }).map((run) => run.runId),
+    ["run_cancelled"],
   );
 });
 

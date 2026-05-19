@@ -7,6 +7,7 @@ import { AgentRunStore, createRunContextToken, hashRunContextToken, type AgentRu
 import { parseSimpleEnv } from "../env-file.ts";
 import { buildManagedRunContextEnvelope } from "../managed-run-context.ts";
 import { resolveManagedRunReclaimPolicy, type ManagedRunReclaimPolicy } from "../managed-run-reclaim-policy.ts";
+import { buildManagedRunQueuePlan, isSetupVerificationTask, type ManagedRunQueueEntry, type ManagedRunQueuePlan } from "../managed-run-task-queue.ts";
 import {
   compileRunnerExecutionPlan,
   hardenProtectedInstructionFiles,
@@ -29,6 +30,7 @@ import {
 } from "./agentrail-home.ts";
 import { withTemporaryLocalServer } from "./local-bootstrap.ts";
 import type { SetupConfig } from "./setup-config.ts";
+import type { TaskBlocker, TaskPriority, TaskStatus } from "../task-store.ts";
 
 interface Writer {
   write(chunk: string | Uint8Array): boolean;
@@ -138,9 +140,12 @@ interface TaskSummary {
   id: string;
   identifier: string;
   title: string;
-  status: string;
-  priority?: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+  dueAt: string | null;
+  updatedAt: string;
   availableActions: string[];
+  blocker?: TaskBlocker | null;
 }
 
 interface TaskDetail {
@@ -261,6 +266,10 @@ type RunnerHandoff =
 
 interface JsonEnvelope<T> {
   data: T;
+  page?: {
+    nextCursor?: string | null;
+    hasMore?: boolean;
+  };
   availableActions?: string[];
   meta?: Record<string, unknown>;
 }
@@ -567,7 +576,26 @@ async function executeAgentRun({
     const openSlots = Math.max(0, runCapacity - activeRuns);
     if (openSlots === 0) {
       if (flags.once) {
-        writeRunSummary(stdout, flags.json, { status: "idle", reason: "capacity_reached", agentId, activeRuns });
+        const queuePlan = await buildRunnableTaskPlan({
+          baseUrl,
+          apiKey,
+          fetchImpl,
+          agentId,
+          runStore,
+          limit: 0,
+        });
+        writeRunSummary(stdout, flags.json, {
+          status: "idle",
+          reason: "capacity_reached",
+          agentId,
+          activeRuns,
+          queue: buildQueueVisibilitySummary({
+            plan: queuePlan,
+            capacity: runCapacity,
+            activeRuns,
+            openSlots,
+          }),
+        });
         return 0;
       }
       await sleep(flags.pollIntervalSeconds * 1000);
@@ -577,7 +605,7 @@ async function executeAgentRun({
     const availableRunSlots = maxRuns === undefined
       ? openSlots
       : Math.min(openSlots, Math.max(0, maxRuns - totalRuns));
-    const nextTasks = await selectRunnableTasks({
+    const queuePlan = await buildRunnableTaskPlan({
       baseUrl,
       apiKey,
       fetchImpl,
@@ -585,10 +613,22 @@ async function executeAgentRun({
       runStore,
       limit: availableRunSlots,
     });
+    const nextTasks = queuePlan.selectedTasks.map((entry) => entry.task);
 
     if (nextTasks.length === 0) {
       if (flags.once) {
-        writeRunSummary(stdout, flags.json, { status: "idle", reason: "no_tasks", agentId, activeRuns });
+        writeRunSummary(stdout, flags.json, {
+          status: "idle",
+          reason: "no_tasks",
+          agentId,
+          activeRuns,
+          queue: buildQueueVisibilitySummary({
+            plan: queuePlan,
+            capacity: runCapacity,
+            activeRuns,
+            openSlots,
+          }),
+        });
         return 0;
       }
       await waitForTaskEvent({
@@ -1410,6 +1450,36 @@ async function publishAgentRailHandoff({
   publishBranch: (params: PublishBranchParams) => Promise<void>;
   handoff: Extract<RunnerHandoff, { target: "agentrail" }>;
 }): Promise<LaunchRunnerResult> {
+  if (isSetupVerificationTask(task.identifier)) {
+    await submitTask({
+      baseUrl,
+      apiKey,
+      fetchImpl,
+      taskId: task.id,
+      payload: {
+        summary: handoff.summary,
+        checks: handoff.checks,
+        artifacts: handoff.artifacts,
+        notes: `Setup verification completed by AgentRail run ${runId}. Handoff: ${path.relative(runDir, handoffPath)}`,
+      },
+      idempotencyKey: `agent-run:${runId}:submit`,
+    });
+
+    const latestTask = await getTaskDetail({ baseUrl, apiKey, fetchImpl, taskId: task.id });
+    if (taskShowsMeaningfulProgress(task, latestTask)) {
+      return {
+        ...result,
+        summary: result.summary ?? `Completed setup verification ${task.identifier} through AgentRail.`,
+      };
+    }
+
+    return {
+      status: "failed",
+      exitCode: result.exitCode,
+      summary: "AgentRail consumed the setup verification handoff but task state did not progress.",
+    };
+  }
+
   if (!handoff.commitSha && !worktreeHasChanges({ worktreePath, task })) {
     const latestTask = await getTaskDetail({ baseUrl, apiKey, fetchImpl, taskId: task.id });
     if (taskNoLongerRequiresRunnerWork(task, latestTask)) {
@@ -1738,11 +1808,7 @@ function worktreeHasChanges({
   return status.trim().length > 0;
 }
 
-function isSetupVerificationTask(identifier: string): boolean {
-  return identifier.startsWith("LOCAL-SETUP-");
-}
-
-async function selectRunnableTasks({
+async function buildRunnableTaskPlan({
   baseUrl,
   apiKey,
   fetchImpl,
@@ -1756,19 +1822,58 @@ async function selectRunnableTasks({
   agentId: string;
   runStore: AgentRunStore;
   limit: number;
-}): Promise<TaskSummary[]> {
-  const [inProgress, todo, inReview] = await Promise.all([
-    listMyTasks({ baseUrl, apiKey, fetchImpl, status: "in_progress" }),
-    listMyTasks({ baseUrl, apiKey, fetchImpl, status: "todo" }),
-    listMyTasks({ baseUrl, apiKey, fetchImpl, status: "in_review" }),
+}): Promise<ManagedRunQueuePlan> {
+  const [inProgress, todo, inReview, blocked] = await Promise.all([
+    listAllMyTasksByStatus({ baseUrl, apiKey, fetchImpl, status: "in_progress" }),
+    listAllMyTasksByStatus({ baseUrl, apiKey, fetchImpl, status: "todo" }),
+    listAllMyTasksByStatus({ baseUrl, apiKey, fetchImpl, status: "in_review" }),
+    listAllMyTasksByStatus({ baseUrl, apiKey, fetchImpl, status: "blocked" }),
   ]);
-  const candidates = [...inProgress, ...todo, ...inReview]
-    .filter((task) => !isSetupVerificationTask(task.identifier))
-    .filter((task) => !runStore.findActiveRunByTask(agentId, task.id))
-    .filter((task) => task.status === "in_progress"
-      || task.availableActions.includes("start")
-      || (task.status === "in_review" && hasRetryWorkAction(task.availableActions)));
-  return candidates.slice(0, limit);
+  const activeTaskIds = new Set(
+    runStore
+      .listRuns({ agentId })
+      .filter((run) => run.status === "starting" || run.status === "running")
+      .map((run) => run.taskId),
+  );
+  return buildManagedRunQueuePlan({
+    tasks: [...inProgress, ...todo, ...inReview, ...blocked],
+    activeTaskIds,
+    limit,
+  });
+}
+
+function buildQueueVisibilitySummary({
+  plan,
+  capacity,
+  activeRuns,
+  openSlots,
+}: {
+  plan: ManagedRunQueuePlan;
+  capacity: number;
+  activeRuns: number;
+  openSlots: number;
+}) {
+  return {
+    capacity,
+    activeRuns,
+    openSlots,
+    total: plan.summary.total,
+    runnable: plan.summary.runnable,
+    selected: plan.summary.selected,
+    alreadyRunning: plan.summary.alreadyRunning,
+    blocked: plan.summary.blocked,
+    waitingExternal: plan.summary.waitingExternal,
+    terminal: plan.summary.terminal,
+    topWaitingReason: topWaitingReason(plan.entries),
+  };
+}
+
+function topWaitingReason(entries: ManagedRunQueueEntry[]): string | null {
+  return entries.find((entry) =>
+    entry.state === "blocked"
+    || entry.state === "waiting_external"
+    || entry.state === "already_running"
+  )?.reason ?? null;
 }
 
 function hasRetryWorkAction(availableActions: string[]): boolean {
@@ -1851,19 +1956,50 @@ async function listMyTasks({
   apiKey,
   fetchImpl,
   status,
+  cursor,
 }: {
   baseUrl: string;
   apiKey: string;
   fetchImpl: typeof globalThis.fetch;
   status: string;
-}): Promise<TaskSummary[]> {
-  const response = await fetchJson<JsonEnvelope<TaskSummary[]>>({
+  cursor?: string | null;
+}): Promise<JsonEnvelope<TaskSummary[]>> {
+  const params = new URLSearchParams({
+    status,
+    limit: "100",
+  });
+  if (cursor) {
+    params.set("cursor", cursor);
+  }
+  return await fetchJson<JsonEnvelope<TaskSummary[]>>({
     baseUrl,
-    route: `/tasks/mine?status=${encodeURIComponent(status)}&limit=100`,
+    route: `/tasks/mine?${params.toString()}`,
     apiKey,
     fetchImpl,
   });
-  return response.data ?? [];
+}
+
+async function listAllMyTasksByStatus({
+  baseUrl,
+  apiKey,
+  fetchImpl,
+  status,
+  maxTasks = 500,
+}: {
+  baseUrl: string;
+  apiKey: string;
+  fetchImpl: typeof globalThis.fetch;
+  status: string;
+  maxTasks?: number;
+}): Promise<TaskSummary[]> {
+  const tasks: TaskSummary[] = [];
+  let cursor: string | null = null;
+  do {
+    const response = await listMyTasks({ baseUrl, apiKey, fetchImpl, status, cursor });
+    tasks.push(...(response.data ?? []));
+    cursor = response.page?.hasMore === true ? response.page.nextCursor ?? null : null;
+  } while (cursor && tasks.length < maxTasks);
+  return tasks.slice(0, maxTasks);
 }
 
 async function getTaskDetail({
