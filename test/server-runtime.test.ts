@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { ProviderCursorStore } from "../src/provider-cursor-store.ts";
-import { buildRuntime, fetchAllGitHubIssues, fetchAllLinearIssues, parseNextLink, pollGitHubIssues } from "../src/server-runtime.ts";
+import { AgentTaskQueue } from "../src/agent-task-queue.ts";
+import { buildRuntime, fetchAllGitHubIssues, fetchAllLinearIssues, parseNextLink, pollGitHubIssues, projectReviewStates } from "../src/server-runtime.ts";
 import { TaskEventStore } from "../src/task-event-store.ts";
 
 const now = () => new Date("2026-05-06T15:00:00.000Z");
@@ -497,6 +498,77 @@ test("pollGitHubIssues does not advance cursor when issue ingest fails", async (
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("projectReviewStates projects requested changes during GitHub polling", async () => {
+  const eventStore = new TaskEventStore({ now });
+  const taskQueue = new AgentTaskQueue({
+    now,
+    eventStore,
+    apiBaseUrl: "http://127.0.0.1:3000",
+  });
+  const task = taskQueue.createTask({
+    identifier: "github:oxnw/agentrail-e2e-sandbox:issues/97",
+    title: "Review polling",
+    description: "Exercise review feedback polling.",
+    status: "in_review",
+    assignee: { id: "agt_codex", name: "Codex" },
+    assigneeAgentId: "agt_codex",
+    availableActions: ["ship", "view_ci_status", "view_review_feedback"],
+    latestSubmissionId: "ghpr_98",
+    ciStatus: "passed",
+    submissions: [{
+      id: "ghpr_98",
+      summary: "Initial fix",
+      artifacts: [],
+      checks: [],
+      notes: null,
+      submittedAt: "2026-05-19T02:18:05.520Z",
+      prUrl: "https://github.com/oxnw/agentrail-e2e-sandbox/pull/98",
+      prNumber: 98,
+      branch: "agentrail/agt_codex/tsk_review",
+      baseBranch: "main",
+      headSha: "8dafdd98f4fe8629eb4569dd6d3f6036b324d588",
+    }],
+    source: {
+      provider: "github",
+      owner: "oxnw",
+      repo: "agentrail-e2e-sandbox",
+      issueNumber: 97,
+      pullNumber: 98,
+      headSha: "8dafdd98f4fe8629eb4569dd6d3f6036b324d588",
+    },
+  });
+
+  const summary = await projectReviewStates({
+    taskQueue,
+    reviewFeedbackAdapter: {
+      async getTaskReviewFeedback(taskId: string) {
+        assert.equal(taskId, task.id);
+        return {
+          data: {
+            latestDecision: {
+              outcome: "changes_requested",
+              reviewer: { id: "oxnw", role: "owner" },
+              createdAt: "2026-05-19T02:19:56Z",
+              headSha: "8dafdd98f4fe8629eb4569dd6d3f6036b324d588",
+              summary: "Please add the follow-up alias.",
+            },
+          },
+        };
+      },
+    },
+    filter: (candidate) => candidate.id === task.id,
+    scope: "active GitHub-backed pull requests",
+  });
+
+  const updated = taskQueue.getRawTask(task.id);
+  assert.equal(summary.checked, 1);
+  assert.equal(summary.updated, 1);
+  assert.equal(updated?.reviewOutcome, "changes_requested");
+  assert.deepEqual(updated?.availableActions, ["fix", "view_ci_status", "view_review_feedback"]);
+  assert.equal(eventStore.events.at(-1)?.type, "task.review_changes_requested");
+  assert.equal(eventStore.events.at(-1)?.data.affectedAgentId, "agt_codex");
 });
 
 test("fetchAllLinearIssues follows pageInfo pagination", async () => {

@@ -31,7 +31,7 @@ type DeliveryController = {
 };
 
 type PollSummary = {
-  provider: "GitHub" | "Linear" | "CircleCI" | "GitHub Actions";
+  provider: "GitHub" | "Linear" | "CircleCI" | "GitHub Actions" | "GitHub Reviews";
   scope: string;
   checked: number;
   created: number;
@@ -165,11 +165,18 @@ export function buildRuntime({
     getTask: (taskId) => agentQueue.getRawTask(taskId),
     listTasks: () => agentQueue.listRawTasks(),
   });
+  const reviewFeedbackAdapter = hasGitHubRuntime
+    ? new GitHubReviewFeedbackAdapter({
+        githubToken: githubToken!,
+        getTask: (taskId: string) => agentQueue.getRawTask(taskId),
+      })
+    : null;
   const deliveryController = enableBackgroundDelivery
     ? buildDeliveryController({
       now,
       taskQueue: agentQueue,
       ciStatusAdapter,
+      reviewFeedbackAdapter,
       intakeAdapter: githubIssueIntakeAdapter,
       linearIssueSourceAdapter,
       githubToken,
@@ -195,12 +202,7 @@ export function buildRuntime({
     ciStatusAdapter,
     githubActionsCiAdapter,
     circleCiStatusAdapter,
-    reviewFeedbackAdapter: hasGitHubRuntime
-      ? new GitHubReviewFeedbackAdapter({
-          githubToken: githubToken!,
-          getTask: (taskId) => agentQueue.getRawTask(taskId),
-        })
-      : null,
+    reviewFeedbackAdapter,
     rollbackAdapter: hasGitHubRuntime
       ? new GitHubRollbackAdapter({
           githubToken: githubToken!,
@@ -292,6 +294,7 @@ function buildDeliveryController({
   now,
   taskQueue,
   ciStatusAdapter,
+  reviewFeedbackAdapter,
   intakeAdapter,
   linearIssueSourceAdapter,
   githubToken,
@@ -313,6 +316,7 @@ function buildDeliveryController({
   now: () => Date;
   taskQueue: AgentTaskQueue;
   ciStatusAdapter: { getTaskCiStatus?(taskId: string): Promise<any> | any } | null;
+  reviewFeedbackAdapter: { getTaskReviewFeedback?(taskId: string): Promise<any> | any } | null;
   intakeAdapter: GitHubIssueIntakeAdapter;
   linearIssueSourceAdapter: LinearIssueSourceAdapter;
   githubToken: string | null;
@@ -356,6 +360,15 @@ function buildDeliveryController({
             && (task.source?.provider === "github" || task.source?.provider === "linear" || task.source?.ciProvider === "github_actions"),
           provider: "GitHub Actions",
           scope: "active GitHub-backed tasks",
+        }));
+        summaries.push(await projectReviewStates({
+          taskQueue,
+          reviewFeedbackAdapter,
+          filter: (task) => Boolean(task.source?.owner && task.source?.repo)
+            && (task.source?.provider === "github" || task.source?.provider === "linear")
+            && task.status === "in_review"
+            && Boolean(task.source?.pullNumber || task.latestSubmissionId),
+          scope: "active GitHub-backed pull requests",
         }));
         logPollSummaries(summaries);
       },
@@ -777,6 +790,81 @@ async function projectCiStates({
   return cycle;
 }
 
+export async function projectReviewStates({
+  taskQueue,
+  reviewFeedbackAdapter,
+  filter,
+  scope,
+}: {
+  taskQueue: AgentTaskQueue;
+  reviewFeedbackAdapter: { getTaskReviewFeedback?(taskId: string): Promise<any> | any } | null;
+  filter(task: ReturnType<AgentTaskQueue["listRawTasks"]>[number]): boolean;
+  scope: string;
+}): Promise<PollSummary> {
+  const cycle = createPollSummary("GitHub Reviews", scope);
+  if (!reviewFeedbackAdapter?.getTaskReviewFeedback) {
+    return cycle;
+  }
+  const tasks = taskQueue.listRawTasks().filter(filter);
+  cycle.checked += tasks.length;
+  await mapWithConcurrency(tasks, 5, async (task) => {
+    try {
+      const body = await reviewFeedbackAdapter.getTaskReviewFeedback!(task.id);
+      const decision = extractReviewDecision(body);
+      if (!decision) {
+        cycle.skipped += 1;
+        return;
+      }
+      const projection = await taskQueue.projectReviewState(task.id, decision);
+      if (!projection) {
+        return;
+      }
+      if (projection.outcome === "unchanged") {
+        cycle.unchanged += 1;
+        return;
+      }
+      cycle.updated += 1;
+      if (decision.outcome === "changes_requested") {
+        cycle.notable.push(`Review requested changes for ${task.identifier}.`);
+      } else if (decision.outcome === "approved") {
+        cycle.notable.push(`Review approved ${task.identifier}.`);
+      }
+    } catch (error) {
+      cycle.failed += 1;
+      cycle.notable.push(`Failed to project GitHub review state for ${task.identifier}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  });
+  return cycle;
+}
+
+function extractReviewDecision(body: unknown): {
+  outcome: string;
+  summary: string | null;
+  reviewer: string | null;
+  updatedAt: string | null;
+  headSha?: string | null;
+  decisionScope: "pull_request";
+} | null {
+  const data = isRecord(body) && isRecord(body.data) ? body.data : null;
+  const decision = data && isRecord(data.latestDecision) ? data.latestDecision : null;
+  if (!decision || typeof decision.outcome !== "string") {
+    return null;
+  }
+  const reviewer = isRecord(decision.reviewer) ? decision.reviewer : null;
+  return {
+    outcome: decision.outcome,
+    summary: typeof decision.summary === "string" && decision.summary.trim().length > 0 ? decision.summary : null,
+    reviewer: typeof reviewer?.id === "string" ? reviewer.id : null,
+    updatedAt: typeof decision.createdAt === "string" ? decision.createdAt : null,
+    ...(typeof decision.headSha === "string" ? { headSha: decision.headSha } : decision.headSha === null ? { headSha: null } : {}),
+    decisionScope: "pull_request",
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
 function firstFailureHeadline(failureSummaries: unknown): string | null {
   if (!Array.isArray(failureSummaries) || failureSummaries.length === 0) {
     return null;
@@ -857,12 +945,18 @@ function buildPollSummaryMessage(summary: PollSummary): string {
   if (summary.provider === "GitHub" || summary.provider === "Linear") {
     return `${summary.provider} checked ${summary.checked} issues in ${summary.scope}, created ${summary.created}, updated ${summary.updated}, left ${summary.unchanged} unchanged, skipped ${summary.skipped}, and failed ${summary.failed}`;
   }
+  if (summary.provider === "GitHub Reviews") {
+    return `${summary.provider} checked ${summary.checked} tasks in ${summary.scope}, updated ${summary.updated} review states, left ${summary.unchanged} unchanged, skipped ${summary.skipped}, and failed ${summary.failed}`;
+  }
   return `${summary.provider} checked ${summary.checked} tasks in ${summary.scope}, detected ${summary.ciFailed} failures, ${summary.ciRecovered} recoveries, left ${summary.unchanged} unchanged, and failed ${summary.failed}`;
 }
 
 function buildOperatorPollSummaryMessage(summary: PollSummary): string {
   if (summary.provider === "GitHub" || summary.provider === "Linear") {
     return `${summary.checked} issues checked; ${summary.created} created, ${summary.updated} updated, ${summary.unchanged} unchanged, ${summary.skipped} skipped, ${summary.failed} failed`;
+  }
+  if (summary.provider === "GitHub Reviews") {
+    return `${summary.checked} tasks checked; ${summary.updated} review states updated, ${summary.unchanged} unchanged, ${summary.skipped} skipped, ${summary.failed} failed`;
   }
   return `${summary.checked} tasks checked; ${summary.ciFailed} failures, ${summary.ciRecovered} recoveries, ${summary.unchanged} unchanged, ${summary.failed} failed`;
 }

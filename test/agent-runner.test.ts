@@ -10,7 +10,7 @@ import { createServer } from "../src/app.ts";
 import { AgentAuthStore } from "../src/agent-auth-store.ts";
 import { AgentRunStore } from "../src/agent-run-store.ts";
 import { AgentTaskQueue } from "../src/agent-task-queue.ts";
-import { runAgentReport } from "../src/cli/agent-runner.ts";
+import { defaultPrepareWorktree, runAgentReport } from "../src/cli/agent-runner.ts";
 import { runCli } from "../src/cli/index.ts";
 import { createSetupConfig } from "../src/cli/setup-config.ts";
 import { writeSetupFiles } from "../src/cli/setup-files.ts";
@@ -252,6 +252,43 @@ test("agent run --once starts assigned work, records the run, and writes markdow
   const notePath = path.join(homePath, "notes", "runs", `${runs[0].runId}.md`);
   const noteText = await readFile(notePath, "utf8");
   assert.match(noteText, /Runner completed in test/);
+});
+
+test("defaultPrepareWorktree starts retry branches from the existing remote task branch", async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), "agentrail-prepare-worktree-"));
+  const remotePath = path.join(root, "remote.git");
+  const repoPath = path.join(root, "repo");
+  const seedPath = path.join(root, "seed");
+  const worktreePath = path.join(root, "run-worktree");
+  const branchName = "agentrail/agt_codex/tsk_review_retry";
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  runGit(root, ["init", "--bare", remotePath]);
+  runGit(root, ["clone", remotePath, seedPath]);
+  runGit(seedPath, ["config", "user.email", "runner@example.com"]);
+  runGit(seedPath, ["config", "user.name", "Runner"]);
+  await writeFile(path.join(seedPath, "README.md"), "main\n", "utf8");
+  runGit(seedPath, ["add", "README.md"]);
+  runGit(seedPath, ["commit", "-m", "initial"]);
+  runGit(seedPath, ["branch", "-M", "main"]);
+  runGit(seedPath, ["push", "origin", "main"]);
+  runGit(seedPath, ["checkout", "-B", branchName]);
+  await mkdir(path.join(seedPath, ".agentrail-e2e"), { recursive: true });
+  await writeFile(path.join(seedPath, ".agentrail-e2e", "placeholder.txt"), "remote branch state\n", "utf8");
+  runGit(seedPath, ["add", ".agentrail-e2e/placeholder.txt"]);
+  runGit(seedPath, ["commit", "-m", "placeholder"]);
+  const remoteBranchSha = runGit(seedPath, ["rev-parse", "HEAD"]).trim();
+  runGit(seedPath, ["push", "origin", branchName]);
+
+  runGit(root, ["clone", remotePath, repoPath]);
+  runGit(repoPath, ["checkout", "main"]);
+
+  await defaultPrepareWorktree({ repoPath, worktreePath, branchName });
+
+  assert.equal(runGit(worktreePath, ["rev-parse", "HEAD"]).trim(), remoteBranchSha);
+  assert.equal(await readFile(path.join(worktreePath, ".agentrail-e2e", "placeholder.txt"), "utf8"), "remote branch state\n");
 });
 
 test("agent run waits on task events instead of sleeping and polling when idle", async (t) => {
@@ -661,6 +698,26 @@ test("agent run wakes on review changes requested events", async (t) => {
   const repoRoot = await mkdtemp(path.join(os.tmpdir(), "agentrail-agent-run-review-events-"));
   const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
   const harness = await createHarness({
+    reviewFeedbackAdapter: {
+      async getTaskReviewFeedback() {
+        return {
+          data: {
+            latestDecision: {
+              outcome: "changes_requested",
+              reviewer: { id: "reviewer", role: "maintainer" },
+              createdAt: "2026-05-09T11:01:00.000Z",
+              summary: "Please update the parser.",
+            },
+            comments: [{
+              severity: "must_fix",
+              body: "Please update the parser.",
+              file: null,
+              line: null,
+            }],
+          },
+        };
+      },
+    },
     submitTask: async (taskId, payload) => {
       const pullRequest = readPullRequestPayload(payload);
       return {
@@ -744,7 +801,10 @@ test("agent run wakes on review changes requested events", async (t) => {
       prepareWorktree: async ({ worktreePath }) => {
         await initGitWorktree(worktreePath);
       },
-      launchRunner: async ({ logPath, handoffPath, worktreePath }) => {
+      launchRunner: async ({ logPath, handoffPath, worktreePath, prompt }) => {
+        assert.match(prompt, /Review outcome: changes_requested/u);
+        assert.match(prompt, /Review feedback:/u);
+        assert.match(prompt, /Please update the parser\./u);
         assert.ok(handoffPath, "handoffPath must be defined");
         await writeFile(logPath, "review wake run\n", "utf8");
         await writeFile(path.join(worktreePath, "README.md"), "review wake completed\n", "utf8");
@@ -771,6 +831,119 @@ test("agent run wakes on review changes requested events", async (t) => {
 
   assert.equal(exitCode, 0, stderr.toString());
   assert.equal(streamRequests, 1);
+  assert.equal(harness.taskQueue.getRawTask(task.id)?.status, "in_review");
+});
+
+test("agent run does not replay a stale start response after blocker retry", async (t) => {
+  const repoRoot = await mkdtemp(path.join(os.tmpdir(), "agentrail-agent-run-start-retry-"));
+  const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
+  const harness = await createHarness({
+    reviewFeedbackAdapter: {
+      async getTaskReviewFeedback() {
+        return {
+          data: {
+            latestDecision: {
+              outcome: "changes_requested",
+              reviewer: { id: "reviewer", role: "maintainer" },
+              createdAt: "2026-05-09T11:01:00.000Z",
+              summary: "Please add the follow-up alias.",
+            },
+            comments: [{
+              severity: "must_fix",
+              body: "Please add the follow-up alias.",
+              file: null,
+              line: null,
+            }],
+          },
+        };
+      },
+    },
+    submitTask: async (taskId, payload) => {
+      const pullRequest = readPullRequestPayload(payload);
+      return {
+        data: {
+          taskId,
+          submissionId: "sub_start_retry",
+          prUrl: "https://github.com/oxnw/agentrail/pull/128",
+          prNumber: 128,
+          head: pullRequest?.head,
+          base: pullRequest?.base,
+          headSha: pullRequest?.headSha,
+        },
+        availableActions: ["view_ci_status", "view_review_feedback"],
+      };
+    },
+  });
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+  const previousHome = process.env.AGENTRAIL_HOME;
+  process.env.AGENTRAIL_HOME = homePath;
+
+  t.after(async () => {
+    await rm(repoRoot, { recursive: true, force: true });
+    await rm(homePath, { recursive: true, force: true });
+    if (previousHome === undefined) delete process.env.AGENTRAIL_HOME;
+    else process.env.AGENTRAIL_HOME = previousHome;
+    await harness.close();
+  });
+
+  await writeSetupRepo(repoRoot, homePath, harness.baseUrl, false);
+  await writeAgentEnv(homePath, {
+    AGENTRAIL_BASE_URL: harness.baseUrl,
+    AGENTRAIL_API_KEY: harness.apiKey,
+    AGENTRAIL_AGENT_ID: "agt_runner",
+    AGENTRAIL_AGENT_RUNNER: "codex",
+    AGENTRAIL_REPO_ALLOWLIST: "oxnw/agentrail",
+  });
+  const task = harness.taskQueue.createTask({
+    identifier: "AGEA-RUN-START-RETRY",
+    title: "Retry after requested changes",
+    description: "Use fresh task state after a blocker retry.",
+    assignee: { id: "agt_runner", name: "Runner" },
+    assigneeAgentId: "agt_runner",
+    status: "todo",
+    availableActions: ["start"],
+  });
+  await harness.taskQueue.startTask(task.id, {}, `agent-run-start:${task.id}`, "agt_runner");
+  harness.taskQueue.updateTask(task.id, {
+    status: "todo",
+    availableActions: ["start"],
+    reviewOutcome: "changes_requested",
+    updatedAt: "2026-05-09T11:02:00.000Z",
+  });
+
+  const exitCode = await runCli(["agent", "run", "--once"], {
+    cwd: repoRoot,
+    stdout,
+    stderr,
+    agentRunner: {
+      prepareWorktree: async ({ worktreePath }) => {
+        await initGitWorktree(worktreePath);
+      },
+      launchRunner: async ({ logPath, handoffPath, worktreePath, prompt }) => {
+        assert.match(prompt, /Review outcome: changes_requested/u);
+        assert.match(prompt, /Review feedback:/u);
+        assert.match(prompt, /Please add the follow-up alias\./u);
+        assert.ok(handoffPath, "handoffPath must be defined");
+        await writeFile(logPath, "start retry run\n", "utf8");
+        await writeFile(path.join(worktreePath, "README.md"), "start retry completed\n", "utf8");
+        const commitSha = commitAll(worktreePath, "start retry change");
+        await writeAgentRailHandoff(handoffPath, {
+          target: "agentrail",
+          summary: "Runner used fresh task state after retry.",
+          commitSha,
+        });
+        return {
+          status: "succeeded",
+          exitCode: 0,
+          summary: "Runner used fresh task state after retry.",
+        };
+      },
+      publishBranch: async () => {},
+    },
+  });
+
+  assert.equal(exitCode, 0, stderr.toString());
   assert.equal(harness.taskQueue.getRawTask(task.id)?.status, "in_review");
 });
 
@@ -2674,6 +2847,7 @@ function captureRunContextEnv(): () => void {
 
 async function createHarness(options?: {
   submitTask?: (taskId: string, payload: unknown, idempotencyKey: string | undefined) => Promise<unknown>;
+  reviewFeedbackAdapter?: { getTaskReviewFeedback?(taskId: string): Promise<unknown> | unknown };
   agentRunStorePath?: string;
 }) {
   const eventStore = new TaskEventStore({ now });
@@ -2685,13 +2859,14 @@ async function createHarness(options?: {
       displayName: "Runner",
       role: "agent",
     },
-    scopes: ["tasks:read", "tasks:write", "events:read"],
+    scopes: ["tasks:read", "tasks:write", "events:read", "ci:read", "reviews:read"],
   }, "key:runner");
   const server = createServer({
     store: eventStore,
     authStore,
     agentRunStore: options?.agentRunStorePath ? new AgentRunStore({ now, storagePath: options.agentRunStorePath }) : null,
     taskLifecycleStore: taskQueue,
+    reviewFeedbackAdapter: options?.reviewFeedbackAdapter ?? null,
     now,
   });
   server.listen(0, "127.0.0.1");

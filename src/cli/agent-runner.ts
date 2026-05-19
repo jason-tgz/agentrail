@@ -149,6 +149,7 @@ interface TaskDetail {
   status: string;
   updatedAt?: string;
   submissionId?: string | null;
+  reviewOutcome?: string | null;
   prUrl?: string | null;
   prNumber?: number | null;
   acceptanceCriteria?: string[];
@@ -157,6 +158,26 @@ interface TaskDetail {
     goal?: string | null;
   } | null;
   availableActions: string[];
+}
+
+interface ReviewFeedbackForPrompt {
+  latestDecision?: {
+    outcome?: string;
+    summary?: string | null;
+    createdAt?: string | null;
+    reviewer?: {
+      id?: string | null;
+      role?: string | null;
+    } | null;
+  } | null;
+  comments?: Array<{
+    body?: string | null;
+    severity?: string | null;
+    file?: string | null;
+    line?: number | null;
+    suggestedAction?: string | null;
+  }>;
+  error?: string;
 }
 
 type RunnerHandoff =
@@ -506,7 +527,7 @@ async function executeAgentRun({
       let run: AgentRunRecord | null = null;
       try {
         const startedTask = task.status === "todo"
-          ? await startTask({ baseUrl, apiKey, fetchImpl, taskId: task.id })
+          ? await startTask({ baseUrl, apiKey, fetchImpl, taskId: task.id, idempotencyKey: buildStartTaskIdempotencyKey(task.id) })
           : await getTaskDetail({ baseUrl, apiKey, fetchImpl, taskId: task.id });
         run = await executeSingleTaskRun({
           agentId,
@@ -620,7 +641,13 @@ async function executeSingleTaskRun({
   const runnerReportPath = path.join(runnerMailboxDir, "reports.jsonl");
   const contextPath = path.join(runDir, "context.json");
   const runContextToken = createRunContextToken();
-  const prompt = buildPrompt({ task, repo, recipePath: managedRecipePath, branchName, handoffPath: runnerHandoffPath, contextPath });
+  const reviewFeedback = await fetchReviewFeedbackForPrompt({
+    baseUrl,
+    apiKey,
+    fetchImpl,
+    task,
+  });
+  const prompt = buildPrompt({ task, repo, recipePath: managedRecipePath, branchName, handoffPath: runnerHandoffPath, contextPath, reviewFeedback });
   const runnerPlan = compileRunnerExecutionPlan({
     runner,
     model,
@@ -1676,11 +1703,13 @@ async function startTask({
   apiKey,
   fetchImpl,
   taskId,
+  idempotencyKey,
 }: {
   baseUrl: string;
   apiKey: string;
   fetchImpl: typeof globalThis.fetch;
   taskId: string;
+  idempotencyKey: string;
 }): Promise<TaskDetail> {
   const response = await fetchJson<JsonEnvelope<TaskDetail>>({
     baseUrl,
@@ -1689,9 +1718,13 @@ async function startTask({
     fetchImpl,
     method: "POST",
     body: {},
-    idempotencyKey: `agent-run-start:${taskId}`,
+    idempotencyKey,
   });
   return response.data;
+}
+
+function buildStartTaskIdempotencyKey(taskId: string): string {
+  return `agent-run-start:${taskId}:${crypto.randomBytes(8).toString("hex")}`;
 }
 
 async function submitTask({
@@ -1930,6 +1963,7 @@ function buildPrompt({
   branchName,
   handoffPath,
   contextPath,
+  reviewFeedback,
 }: {
   task: TaskDetail;
   repo: ConnectedRepo;
@@ -1937,6 +1971,7 @@ function buildPrompt({
   branchName: string;
   handoffPath: string;
   contextPath: string;
+  reviewFeedback: ReviewFeedbackForPrompt | null;
 }): string {
   return [
     `You are working on AgentRail task ${task.identifier}.`,
@@ -1946,6 +1981,7 @@ function buildPrompt({
     `Task ID: ${task.id}`,
     `Title: ${task.title}`,
     `Status: ${task.status}`,
+    task.reviewOutcome ? `Review outcome: ${task.reviewOutcome}` : "",
     `Recipe file: ${recipePath}`,
     `Handoff file: ${handoffPath}`,
     `Run context file: ${contextPath}`,
@@ -1956,6 +1992,7 @@ function buildPrompt({
     Array.isArray(task.acceptanceCriteria) && task.acceptanceCriteria.length > 0
       ? `Acceptance criteria:\n${task.acceptanceCriteria.map((item) => `- ${item}`).join("\n")}`
       : "",
+    formatReviewFeedbackForPrompt(reviewFeedback),
     ``,
     `Use the recipe file as your standing instructions.`,
     `Work only inside the provided git worktree.`,
@@ -1973,6 +2010,84 @@ function buildPrompt({
     `User handoff shape: {"version":1,"target":"user","summary":"...","reason":"...","actionRequired":"...","resumeInstructions":"..."}.`,
     `Do not expose secrets in output.`,
   ].filter(Boolean).join("\n");
+}
+
+async function fetchReviewFeedbackForPrompt({
+  baseUrl,
+  apiKey,
+  fetchImpl,
+  task,
+}: {
+  baseUrl: string;
+  apiKey: string;
+  fetchImpl: typeof globalThis.fetch;
+  task: TaskDetail;
+}): Promise<ReviewFeedbackForPrompt | null> {
+  const shouldFetch = task.availableActions.includes("view_review_feedback")
+    || task.availableActions.includes("fix")
+    || task.reviewOutcome === "changes_requested"
+    || task.reviewOutcome === "review_required";
+  if (!shouldFetch) {
+    return null;
+  }
+  try {
+    const response = await fetchJson<{ data?: ReviewFeedbackForPrompt }>({
+      baseUrl,
+      route: `/tasks/${encodeURIComponent(task.id)}/review-feedback`,
+      apiKey,
+      fetchImpl,
+    });
+    return response.data ?? null;
+  } catch (error) {
+    return {
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+function formatReviewFeedbackForPrompt(reviewFeedback: ReviewFeedbackForPrompt | null): string {
+  if (!reviewFeedback) {
+    return "";
+  }
+  if (reviewFeedback.error) {
+    return `Review feedback:\n- Unable to load review feedback: ${truncateForPrompt(reviewFeedback.error, 300)}`;
+  }
+  const lines = ["Review feedback:"];
+  const decision = reviewFeedback.latestDecision;
+  if (decision) {
+    lines.push(`- Outcome: ${decision.outcome ?? "unknown"}`);
+    if (decision.reviewer?.id) {
+      lines.push(`- Reviewer: ${decision.reviewer.id}`);
+    }
+    if (decision.createdAt) {
+      lines.push(`- Submitted at: ${decision.createdAt}`);
+    }
+    if (decision.summary) {
+      lines.push(`- Summary: ${truncateForPrompt(decision.summary, 600)}`);
+    }
+  }
+  const comments = Array.isArray(reviewFeedback.comments) ? reviewFeedback.comments.slice(0, 5) : [];
+  if (comments.length > 0) {
+    lines.push("Comments:");
+    for (const comment of comments) {
+      const location = comment.file
+        ? ` (${comment.file}${typeof comment.line === "number" ? `:${comment.line}` : ""})`
+        : "";
+      const severity = comment.severity ? `[${comment.severity}] ` : "";
+      const body = truncateForPrompt(comment.body ?? comment.suggestedAction ?? "", 600);
+      if (body) {
+        lines.push(`- ${severity}${body}${location}`);
+      }
+    }
+  }
+  return lines.length > 1 ? lines.join("\n") : "";
+}
+
+function truncateForPrompt(value: string, maxLength: number): string {
+  const normalized = value.replace(/\s+/gu, " ").trim();
+  return normalized.length > maxLength
+    ? `${normalized.slice(0, Math.max(0, maxLength - 3))}...`
+    : normalized;
 }
 
 function buildBranchName(agentId: string, taskId: string): string {
@@ -2004,7 +2119,7 @@ async function defaultPublishBranch({ worktreePath, branchName, commitSha }: Pub
   }
 }
 
-async function defaultPrepareWorktree({ repoPath, worktreePath, branchName }: PrepareWorktreeParams): Promise<void> {
+export async function defaultPrepareWorktree({ repoPath, worktreePath, branchName }: PrepareWorktreeParams): Promise<void> {
   await mkdir(path.dirname(worktreePath), { recursive: true });
   runGitCommand(["clone", "--no-local", "--no-hardlinks", repoPath, worktreePath], `Failed to clone ${repoPath} into ${worktreePath}.`);
   const remoteUrl = readOptionalGitOutput(repoPath, ["remote", "get-url", "origin"]);
@@ -2013,7 +2128,16 @@ async function defaultPrepareWorktree({ repoPath, worktreePath, branchName }: Pr
   }
   copyOptionalGitConfig(repoPath, worktreePath, "user.email");
   copyOptionalGitConfig(repoPath, worktreePath, "user.name");
-  runGitCommand(["-C", worktreePath, "checkout", "-B", branchName, "HEAD"], `Failed to create branch ${branchName} in ${worktreePath}.`);
+  const startRef = fetchRemoteBranchIfPresent(worktreePath, branchName) ?? "HEAD";
+  runGitCommand(["-C", worktreePath, "checkout", "-B", branchName, startRef], `Failed to create branch ${branchName} in ${worktreePath}.`);
+}
+
+function fetchRemoteBranchIfPresent(worktreePath: string, branchName: string): string | null {
+  const remoteRef = `refs/remotes/origin/${branchName}`;
+  const result = spawnSync("git", ["-C", worktreePath, "fetch", "--no-tags", "origin", `${branchName}:${remoteRef}`], {
+    encoding: "utf8",
+  });
+  return result.status === 0 ? remoteRef : null;
 }
 
 function copyOptionalGitConfig(sourceRepoPath: string, worktreePath: string, key: string): void {

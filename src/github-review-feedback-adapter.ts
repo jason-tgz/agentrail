@@ -182,6 +182,20 @@ function deriveLatestDecision(reviews, pullRequest, combinedStatus) {
 
   if (blockingReviews.length > 0) {
     const latest = blockingReviews[0];
+    const reviewHeadSha = typeof latest.commit_id === "string" && latest.commit_id.length > 0 ? latest.commit_id : null;
+    const currentHeadSha = reviewDecisionHeadSha(pullRequest);
+    if (reviewHeadSha && currentHeadSha && reviewHeadSha !== currentHeadSha) {
+      return {
+        outcome: "review_required",
+        reviewer: {
+          id: latest.user?.login ?? "unknown",
+          role: latest.author_association?.toLowerCase() ?? "contributor"
+        },
+        createdAt: reviewDecisionTimestamp(pullRequest),
+        headSha: currentHeadSha,
+        summary: "Pull request still has unresolved requested changes from an earlier commit and needs reviewer follow-up."
+      };
+    }
     return {
       outcome: "changes_requested",
       reviewer: {
@@ -189,7 +203,7 @@ function deriveLatestDecision(reviews, pullRequest, combinedStatus) {
         role: latest.author_association?.toLowerCase() ?? "contributor"
       },
       createdAt: latest.submitted_at,
-      headSha: typeof latest.commit_id === "string" && latest.commit_id.length > 0 ? latest.commit_id : null,
+      headSha: currentHeadSha ?? reviewHeadSha,
       summary: latest.body || summarizeDecision(latest.state)
     };
   }

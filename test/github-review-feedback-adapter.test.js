@@ -187,6 +187,7 @@ test("getTaskReviewFeedback keeps changes requested when another reviewer later 
       "pulls/43": jsonResponse({
         number: 43,
         mergeable_state: "clean",
+        head: { sha: "alice-reviewed-sha" },
         requested_reviewers: [],
         requested_teams: [],
       }),
@@ -220,6 +221,41 @@ test("getTaskReviewFeedback keeps changes requested when another reviewer later 
   assert.equal(result.data.latestDecision.reviewer.id, "alice");
   assert.equal(result.data.latestDecision.headSha, "alice-reviewed-sha");
   assert.deepEqual(result.availableActions, ["fix"]);
+});
+
+test("getTaskReviewFeedback waits for reviewer follow-up when requested changes are from an older commit", async () => {
+  const adapter = new GitHubReviewFeedbackAdapter({
+    getTask: () => makeTask({ owner: "acme", repo: "web", pullNumber: 143 }),
+    fetch: mockFetch({
+      "pulls/143": jsonResponse({
+        number: 143,
+        mergeable_state: "clean",
+        head: { sha: "current-pr-head-sha" },
+        updated_at: "2026-05-01T12:00:00Z",
+        requested_reviewers: [],
+        requested_teams: [],
+      }),
+      "pulls/143/reviews": jsonResponse([
+        {
+          id: 30,
+          state: "CHANGES_REQUESTED",
+          user: { login: "alice" },
+          author_association: "MEMBER",
+          body: "Please update the parser.",
+          submitted_at: "2026-05-01T10:00:00Z",
+          commit_id: "old-reviewed-sha"
+        }
+      ]),
+      "pulls/143/comments": jsonResponse([]),
+      "issues/143/comments": jsonResponse([])
+    })
+  });
+
+  const result = await adapter.getTaskReviewFeedback("tsk_abc");
+
+  assert.equal(result.data.latestDecision.outcome, "review_required");
+  assert.equal(result.data.latestDecision.headSha, "current-pr-head-sha");
+  assert.deepEqual(result.availableActions, ["view_ci_status", "view_review_feedback"]);
 });
 
 test("getTaskReviewFeedback approves only after the blocking reviewer approves or is dismissed", async () => {

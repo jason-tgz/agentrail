@@ -50,6 +50,7 @@ function toTaskDetail(task: TaskRecord) {
     updatedAt: task.updatedAt,
     submissionId: task.latestSubmissionId,
     ci: task.ci ?? null,
+    reviewOutcome: task.reviewOutcome,
     prUrl: latestSubmission?.prUrl ?? task.source?.prUrl ?? null,
     prNumber: latestSubmission?.prNumber ?? task.source?.pullNumber ?? null,
     branch: latestSubmission?.branch ?? task.source?.branch ?? null,
