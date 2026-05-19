@@ -387,6 +387,131 @@ test("local runner supervisor restart history expires outside the restart window
   await supervisor.stop();
 });
 
+test("local runner supervisor reads restart limits from AgentRail config", async (t) => {
+  const repoRoot = await mkdtemp(path.join(os.tmpdir(), "agentrail-supervisor-config-repo-"));
+  const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-supervisor-config-home-"));
+  await mkdir(path.join(homePath, "agents"), { recursive: true });
+  await writeFile(path.join(homePath, "config.json"), `${JSON.stringify({
+    managedRuns: {
+      supervisorRestartWindowMs: 1_000,
+      supervisorMaxRestarts: 1,
+    },
+  })}\n`);
+  await writeFile(path.join(homePath, "agents", "agt_config.env"), [
+    "AGENTRAIL_BASE_URL=http://127.0.0.1:3000",
+    "AGENTRAIL_API_KEY=ar_live_config",
+    "AGENTRAIL_AGENT_ID=agt_config",
+    "",
+  ].join("\n"));
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+  const children: FakeChild[] = [];
+  const timers: Array<() => void> = [];
+  let nowMs = 0;
+
+  t.after(async () => {
+    await rm(repoRoot, { recursive: true, force: true });
+    await rm(homePath, { recursive: true, force: true });
+  });
+
+  const supervisor = createLocalRunnerSupervisor({
+    homePath,
+    cwd: repoRoot,
+    stdout,
+    stderr,
+    cliEntrypoint: "/tmp/current-agentrail-cli.mjs",
+    env: {},
+    spawnChild: () => {
+      const child = new FakeChild();
+      children.push(child);
+      return child;
+    },
+    restartDelayMs: 10,
+    now: () => new Date(nowMs),
+    setTimer: (callback) => {
+      timers.push(callback);
+      return { hasRef: () => false } as NodeJS.Timeout;
+    },
+    clearTimer: () => {},
+  });
+
+  await supervisor.start();
+  assert.equal(children.length, 1);
+
+  children[0]?.emit("exit", 1, null);
+  assert.equal(timers.length, 1);
+  timers[0]?.();
+  assert.equal(children.length, 2);
+
+  nowMs = 100;
+  children[1]?.emit("exit", 1, null);
+  assert.equal(timers.length, 1);
+  assert.match(stderr.toString(), /Local runner agt_config stopped repeatedly/);
+
+  await supervisor.stop();
+});
+
+test("local runner supervisor env restart limits override config", async (t) => {
+  const repoRoot = await mkdtemp(path.join(os.tmpdir(), "agentrail-supervisor-env-repo-"));
+  const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-supervisor-env-home-"));
+  await mkdir(path.join(homePath, "agents"), { recursive: true });
+  await writeFile(path.join(homePath, "config.json"), `${JSON.stringify({
+    managedRuns: {
+      supervisorRestartWindowMs: 60_000,
+      supervisorMaxRestarts: 5,
+    },
+  })}\n`);
+  await writeFile(path.join(homePath, "agents", "agt_env_override.env"), [
+    "AGENTRAIL_BASE_URL=http://127.0.0.1:3000",
+    "AGENTRAIL_API_KEY=ar_live_env_override",
+    "AGENTRAIL_AGENT_ID=agt_env_override",
+    "",
+  ].join("\n"));
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+  const children: FakeChild[] = [];
+  const timers: Array<() => void> = [];
+
+  t.after(async () => {
+    await rm(repoRoot, { recursive: true, force: true });
+    await rm(homePath, { recursive: true, force: true });
+  });
+
+  const supervisor = createLocalRunnerSupervisor({
+    homePath,
+    cwd: repoRoot,
+    stdout,
+    stderr,
+    cliEntrypoint: "/tmp/current-agentrail-cli.mjs",
+    env: {
+      AGENTRAIL_LOCAL_RUNNER_RESTART_WINDOW_SECONDS: "1",
+      AGENTRAIL_LOCAL_RUNNER_MAX_RESTARTS: "1",
+    },
+    spawnChild: () => {
+      const child = new FakeChild();
+      children.push(child);
+      return child;
+    },
+    restartDelayMs: 10,
+    now: () => new Date(0),
+    setTimer: (callback) => {
+      timers.push(callback);
+      return { hasRef: () => false } as NodeJS.Timeout;
+    },
+    clearTimer: () => {},
+  });
+
+  await supervisor.start();
+  children[0]?.emit("exit", 1, null);
+  timers[0]?.();
+  children[1]?.emit("exit", 1, null);
+
+  assert.equal(timers.length, 1);
+  assert.match(stderr.toString(), /Local runner agt_env_override stopped repeatedly/);
+
+  await supervisor.stop();
+});
+
 test("local runner supervisor restarts when child spawn emits an error", async (t) => {
   const repoRoot = await mkdtemp(path.join(os.tmpdir(), "agentrail-supervisor-error-repo-"));
   const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-supervisor-error-home-"));

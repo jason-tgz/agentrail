@@ -1,11 +1,15 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parseSimpleEnv } from "../env-file.ts";
-import { DEFAULT_MANAGED_RUN_RECLAIM_POLICY } from "../managed-run-reclaim-policy.ts";
+import {
+  DEFAULT_MANAGED_RUN_RECLAIM_POLICY,
+  resolveManagedRunReclaimPolicy,
+  type ManagedRunReclaimPolicy,
+} from "../managed-run-reclaim-policy.ts";
 
 interface Writer {
   write(chunk: string | Uint8Array): boolean;
@@ -37,6 +41,7 @@ export interface LocalRunnerSupervisorOptions {
   restartDelayMs?: number;
   restartWindowMs?: number;
   maxRestartsPerWindow?: number;
+  env?: NodeJS.ProcessEnv;
   now?: () => Date;
   spawnChild?: (command: string, args: string[], options: SpawnOptions) => RunnerChild;
   setTimer?: (callback: () => void, ms: number) => NodeJS.Timeout;
@@ -82,9 +87,13 @@ export class LocalRunnerSupervisor {
 
   constructor(options: LocalRunnerSupervisorOptions) {
     this.options = options;
+    const policy = resolveManagedRunReclaimPolicy({
+      config: readManagedRunPolicyConfig(options.homePath),
+      env: options.env ?? process.env,
+    });
     this.restartDelayMs = options.restartDelayMs ?? DEFAULT_RESTART_DELAY_MS;
-    this.restartWindowMs = options.restartWindowMs ?? DEFAULT_MANAGED_RUN_RECLAIM_POLICY.supervisorRestartWindowMs;
-    this.maxRestartsPerWindow = options.maxRestartsPerWindow ?? DEFAULT_MANAGED_RUN_RECLAIM_POLICY.supervisorMaxRestarts;
+    this.restartWindowMs = options.restartWindowMs ?? policy.supervisorRestartWindowMs;
+    this.maxRestartsPerWindow = options.maxRestartsPerWindow ?? policy.supervisorMaxRestarts;
     this.now = options.now ?? (() => new Date());
     this.spawnChild = options.spawnChild ?? ((command, args, spawnOptions) => spawn(command, args, spawnOptions));
     this.setTimer = options.setTimer ?? ((callback, ms) => setTimeout(callback, ms));
@@ -183,6 +192,22 @@ export class LocalRunnerSupervisor {
       return true;
     }
     return false;
+  }
+}
+
+function readManagedRunPolicyConfig(homePath: string): { managedRuns?: Partial<ManagedRunReclaimPolicy> } | null {
+  try {
+    const parsed = JSON.parse(readFileSync(path.join(homePath, "config.json"), "utf8")) as {
+      managedRuns?: Partial<ManagedRunReclaimPolicy>;
+    };
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return {
+      managedRuns: {
+        supervisorRestartWindowMs: DEFAULT_MANAGED_RUN_RECLAIM_POLICY.supervisorRestartWindowMs,
+        supervisorMaxRestarts: DEFAULT_MANAGED_RUN_RECLAIM_POLICY.supervisorMaxRestarts,
+      },
+    };
   }
 }
 
