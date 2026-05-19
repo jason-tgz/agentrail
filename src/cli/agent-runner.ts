@@ -1410,6 +1410,16 @@ async function publishAgentRailHandoff({
   publishBranch: (params: PublishBranchParams) => Promise<void>;
   handoff: Extract<RunnerHandoff, { target: "agentrail" }>;
 }): Promise<LaunchRunnerResult> {
+  if (!handoff.commitSha && !worktreeHasChanges({ worktreePath, task })) {
+    const latestTask = await getTaskDetail({ baseUrl, apiKey, fetchImpl, taskId: task.id });
+    if (taskNoLongerRequiresRunnerWork(task, latestTask)) {
+      return {
+        ...result,
+        summary: result.summary ?? `No repository changes were needed for ${task.identifier}; task state changed while the runner was active.`,
+      };
+    }
+  }
+
   const commitSha = handoff.commitSha ?? commitManagedRunnerChanges({ worktreePath, task, handoff });
   await publishBranch({
     repoPath: repo.path,
@@ -1702,6 +1712,30 @@ function taskShowsMeaningfulProgress(initialTask: TaskDetail, latestTask: TaskDe
     return true;
   }
   return latestTask.status !== initialTask.status && latestTask.status !== "in_progress";
+}
+
+function taskNoLongerRequiresRunnerWork(initialTask: TaskDetail, latestTask: TaskDetail): boolean {
+  if (!(initialTask.status === "in_review" && hasRetryWorkAction(initialTask.availableActions))) {
+    return false;
+  }
+  if (latestTask.status !== "in_review") {
+    return true;
+  }
+  return !hasRetryWorkAction(latestTask.availableActions);
+}
+
+function worktreeHasChanges({
+  worktreePath,
+  task,
+}: {
+  worktreePath: string;
+  task: TaskDetail;
+}): boolean {
+  const status = runGitCommand(
+    ["-C", worktreePath, "status", "--porcelain", "--untracked-files=normal"],
+    `Failed to inspect worktree changes for ${task.identifier}.`,
+  );
+  return status.trim().length > 0;
 }
 
 function isSetupVerificationTask(identifier: string): boolean {

@@ -1046,6 +1046,142 @@ test("agent run wakes on CI failure events and includes compact CI failure conte
   assert.equal(harness.taskQueue.getRawTask(task.id)?.status, "in_review");
 });
 
+test("agent run treats no-change CI retry as successful when CI recovers before handoff", async (t) => {
+  const repoRoot = await mkdtemp(path.join(os.tmpdir(), "agentrail-agent-run-ci-recovered-"));
+  const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
+  const runStorePath = path.join(homePath, "stores", "agent-runs.json");
+  const harness = await createHarness({
+    submitTask: async () => {
+      throw new Error("submitTask should not be called for a no-change recovered retry run");
+    },
+    ciStatusAdapter: {
+      async getTaskCiStatus(taskId) {
+        return {
+          data: {
+            taskId,
+            provider: "circleci",
+            overallStatus: "failed",
+            summary: {
+              total: 1,
+              passed: 0,
+              failed: 1,
+              running: 0,
+              queued: 0,
+              cancelled: 0,
+              skipped: 0,
+            },
+            checks: [
+              { name: "unit-tests", workflow: "build", status: "failed", failureCount: 1 },
+            ],
+            failureSummaries: [{
+              checkName: "unit-tests",
+              workflow: "build",
+              message: "Transient CircleCI failure",
+            }],
+            updatedAt: "2026-05-09T11:01:00.000Z",
+            headSha: "recovered-head-sha",
+          },
+        };
+      },
+    },
+    agentRunStorePath: runStorePath,
+  });
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+  const previousHome = process.env.AGENTRAIL_HOME;
+  process.env.AGENTRAIL_HOME = homePath;
+
+  t.after(async () => {
+    await rm(repoRoot, { recursive: true, force: true });
+    await rm(homePath, { recursive: true, force: true });
+    if (previousHome === undefined) delete process.env.AGENTRAIL_HOME;
+    else process.env.AGENTRAIL_HOME = previousHome;
+    await harness.close();
+  });
+
+  await writeSetupRepo(repoRoot, homePath, harness.baseUrl, false);
+  await writeAgentEnv(homePath, {
+    AGENTRAIL_BASE_URL: harness.baseUrl,
+    AGENTRAIL_API_KEY: harness.apiKey,
+    AGENTRAIL_AGENT_ID: "agt_runner",
+    AGENTRAIL_AGENT_RUNNER: "codex",
+    AGENTRAIL_MAX_CONCURRENT_TASKS: "1",
+    AGENTRAIL_REPO_ALLOWLIST: "oxnw/agentrail",
+  });
+  const task = harness.taskQueue.createTask({
+    identifier: "AGEA-RUN-CI-RECOVERED",
+    title: "Do not fail no-change recovered CI retry",
+    description: "CI may recover while the fix runner is active.",
+    assignee: { id: "agt_runner", name: "Runner" },
+    assigneeAgentId: "agt_runner",
+    status: "in_review",
+    availableActions: ["fix", "view_ci_status", "view_review_feedback"],
+    ciStatus: "failed",
+    source: {
+      provider: "github",
+      owner: "oxnw",
+      repo: "agentrail",
+      pullNumber: 130,
+      branch: "agentrail/agt_runner/tsk_ci_recovered",
+      headSha: "recovered-head-sha",
+    },
+  });
+
+  const exitCode = await runCli(["agent", "run", "--once"], {
+    cwd: repoRoot,
+    stdout,
+    stderr,
+    agentRunner: {
+      prepareWorktree: async ({ worktreePath }) => {
+        await initGitWorktree(worktreePath);
+      },
+      launchRunner: async ({ logPath, handoffPath }) => {
+        assert.ok(handoffPath, "handoffPath must be defined");
+        await writeFile(logPath, "ci recovered before code changes were needed\n", "utf8");
+        await harness.taskQueue.projectCiState(task.id, {
+          provider: "circleci",
+          overallStatus: "passed",
+          summary: {
+            total: 1,
+            passed: 1,
+            failed: 0,
+            running: 0,
+            queued: 0,
+            cancelled: 0,
+            skipped: 0,
+          },
+          updatedAt: "2026-05-09T11:02:00.000Z",
+          headSha: "recovered-head-sha",
+        });
+        await writeAgentRailHandoff(handoffPath, {
+          target: "agentrail",
+          summary: "CI recovered before code changes were needed.",
+          checks: ["git status --short"],
+        });
+        return {
+          status: "succeeded",
+          exitCode: 0,
+          summary: "CI recovered before code changes were needed.",
+        };
+      },
+      publishBranch: async () => {
+        throw new Error("publishBranch should not be called for a no-change recovered retry run");
+      },
+    },
+  });
+
+  assert.equal(exitCode, 0, stderr.toString());
+  assert.doesNotMatch(stderr.toString(), /left no worktree changes to commit/u);
+  const storedTask = harness.taskQueue.getRawTask(task.id);
+  assert.equal(storedTask?.status, "in_review");
+  assert.equal(storedTask?.ciStatus, "passed");
+  assert.deepEqual(storedTask?.availableActions, ["ship", "view_ci_status", "view_review_feedback"]);
+  const runs = new AgentRunStore({ storagePath: runStorePath }).listRuns({ agentId: "agt_runner" });
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0].status, "succeeded");
+  assert.match(runs[0].summary ?? "", /CI recovered before code changes were needed/u);
+});
+
 test("agent run does not replay a stale start response after blocker retry", async (t) => {
   const repoRoot = await mkdtemp(path.join(os.tmpdir(), "agentrail-agent-run-start-retry-"));
   const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
