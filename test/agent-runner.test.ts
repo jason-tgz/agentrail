@@ -8,7 +8,7 @@ import test from "node:test";
 
 import { createServer } from "../src/app.ts";
 import { AgentAuthStore } from "../src/agent-auth-store.ts";
-import { AgentRunStore } from "../src/agent-run-store.ts";
+import { AgentRunStore, type AgentRunRecord, type AgentRunStatus } from "../src/agent-run-store.ts";
 import { AgentTaskQueue } from "../src/agent-task-queue.ts";
 import { defaultPrepareWorktree, runAgentReport } from "../src/cli/agent-runner.ts";
 import { runCli } from "../src/cli/index.ts";
@@ -1977,7 +1977,23 @@ test("agent run honors local blocked reports even when the runner fails", async 
 test("agent run respects max concurrent task capacity from the agent env", async (t) => {
   const repoRoot = await mkdtemp(path.join(os.tmpdir(), "agentrail-agent-run-capacity-"));
   const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
-  const harness = await createHarness();
+  const harness = await createHarness({
+    submitTask: async (taskId, payload) => {
+      const pullRequest = readPullRequestPayload(payload);
+      return {
+        data: {
+          taskId,
+          submissionId: "sub_reclaimed_retry",
+          prUrl: "https://github.com/oxnw/agentrail/pull/321",
+          prNumber: 321,
+          head: pullRequest?.head,
+          base: pullRequest?.base,
+          headSha: pullRequest?.headSha,
+        },
+        availableActions: ["view_ci_status", "view_review_feedback"],
+      };
+    },
+  });
   const stdout = createMemoryWriter();
   const stderr = createMemoryWriter();
   const previousHome = process.env.AGENTRAIL_HOME;
@@ -2054,6 +2070,299 @@ test("agent run respects max concurrent task capacity from the agent env", async
   assert.equal(exitCode, 0, stderr.toString());
   assert.match(stdout.toString(), /capacity_reached/);
   assert.equal(harness.taskQueue.getRawTask(task.id)?.status, "todo");
+});
+
+test("agent run reclaims a stale active run and starts the task again", async (t) => {
+  const repoRoot = await mkdtemp(path.join(os.tmpdir(), "agentrail-agent-run-reclaim-"));
+  const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
+  const harness = await createHarness({
+    submitTask: async (taskId, payload) => {
+      const pullRequest = readPullRequestPayload(payload);
+      return {
+        data: {
+          taskId,
+          submissionId: "sub_reclaimed_retry",
+          prUrl: "https://github.com/oxnw/agentrail/pull/321",
+          prNumber: 321,
+          head: pullRequest?.head,
+          base: pullRequest?.base,
+          headSha: pullRequest?.headSha,
+        },
+        availableActions: ["view_ci_status", "view_review_feedback"],
+      };
+    },
+  });
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+  const previousHome = process.env.AGENTRAIL_HOME;
+  process.env.AGENTRAIL_HOME = homePath;
+
+  t.after(async () => {
+    await rm(repoRoot, { recursive: true, force: true });
+    await rm(homePath, { recursive: true, force: true });
+    if (previousHome === undefined) delete process.env.AGENTRAIL_HOME;
+    else process.env.AGENTRAIL_HOME = previousHome;
+    await harness.close();
+  });
+
+  await writeSetupRepo(repoRoot, homePath, harness.baseUrl, false, {
+    managedRuns: {
+      runningStaleAfterMs: 1,
+      failureWindowMs: 999_999_999_999,
+      maxInfrastructureFailures: 2,
+    },
+  });
+  const task = harness.taskQueue.createTask({
+    identifier: "AGEA-RUN-RECLAIM",
+    title: "Retry reclaimed work",
+    assignee: { id: "agt_runner", name: "Runner" },
+    assigneeAgentId: "agt_runner",
+    status: "todo",
+    availableActions: ["start"],
+  });
+  const agentRunStorePath = path.join(homePath, "stores", "agent-runs.json");
+  const runStore = new AgentRunStore({ storagePath: agentRunStorePath });
+  runStore.createRun(makeStoredRun({
+    runId: "run_stale_retry",
+    taskId: task.id,
+    taskIdentifier: task.identifier,
+    status: "running",
+    repoPath: repoRoot,
+    worktreePath: path.join(homePath, "worktrees", "agt_runner", "run_stale_retry"),
+    branchName: `agentrail/agt_runner/${task.id}`,
+    updatedAt: "2026-05-09T10:00:00.000Z",
+    launch: {
+      executable: "codex",
+      args: ["exec"],
+      processId: 999999,
+    },
+  }));
+  await writeAgentEnv(homePath, {
+    AGENTRAIL_BASE_URL: harness.baseUrl,
+    AGENTRAIL_API_KEY: harness.apiKey,
+    AGENTRAIL_AGENT_ID: "agt_runner",
+    AGENTRAIL_AGENT_RUNNER: "codex",
+    AGENTRAIL_MAX_CONCURRENT_TASKS: "1",
+    AGENTRAIL_REPO_ALLOWLIST: "oxnw/agentrail",
+  });
+
+  const exitCode = await runCli(["agent", "run", "--once"], {
+    cwd: repoRoot,
+    stdout,
+    stderr,
+    agentRunner: {
+      prepareWorktree: async ({ worktreePath }) => {
+        await initGitWorktree(worktreePath);
+      },
+      launchRunner: async ({ logPath, handoffPath, worktreePath }) => {
+        assert.ok(handoffPath, "handoffPath must be defined");
+        await writeFile(logPath, "runner output", "utf8");
+        await writeFile(path.join(worktreePath, "README.md"), "reclaimed run completed\n", "utf8");
+        const commitSha = commitAll(worktreePath, "reclaimed run change");
+        await writeAgentRailHandoff(handoffPath, {
+          target: "agentrail",
+          summary: "Reclaimed run completed.",
+          commitSha,
+        });
+        return {
+          status: "succeeded",
+          exitCode: 0,
+          summary: "Runner completed in test.",
+        };
+      },
+      publishBranch: async () => {},
+    },
+  });
+
+  assert.equal(exitCode, 0, stderr.toString());
+  assert.match(stderr.toString(), /Reclaimed stale managed run run_stale_retry/);
+  const reloadedRunStore = new AgentRunStore({ storagePath: agentRunStorePath });
+  assert.equal(reloadedRunStore.getRun("run_stale_retry")?.status, "failed");
+  assert.match(reloadedRunStore.getRun("run_stale_retry")?.summary ?? "", /reclaimed stale running managed run/);
+  assert.ok(reloadedRunStore.listRuns().some((run) => run.taskId === task.id && run.runId !== "run_stale_retry" && run.status === "succeeded"));
+  assert.equal(harness.taskQueue.getRawTask(task.id)?.status, "in_review");
+});
+
+test("agent run blocks a task after repeated managed-run infrastructure failures", async (t) => {
+  const repoRoot = await mkdtemp(path.join(os.tmpdir(), "agentrail-agent-run-reclaim-limit-"));
+  const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
+  const harness = await createHarness();
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+  const previousHome = process.env.AGENTRAIL_HOME;
+  process.env.AGENTRAIL_HOME = homePath;
+
+  t.after(async () => {
+    await rm(repoRoot, { recursive: true, force: true });
+    await rm(homePath, { recursive: true, force: true });
+    if (previousHome === undefined) delete process.env.AGENTRAIL_HOME;
+    else process.env.AGENTRAIL_HOME = previousHome;
+    await harness.close();
+  });
+
+  await writeSetupRepo(repoRoot, homePath, harness.baseUrl, false, {
+    managedRuns: {
+      runningStaleAfterMs: 1,
+      failureWindowMs: 999_999_999_999,
+      maxInfrastructureFailures: 2,
+    },
+  });
+  const task = harness.taskQueue.createTask({
+    identifier: "AGEA-RUN-RECLAIM-LIMIT",
+    title: "Escalate repeated infrastructure failure",
+    assignee: { id: "agt_runner", name: "Runner" },
+    assigneeAgentId: "agt_runner",
+    status: "todo",
+    availableActions: ["start"],
+  });
+  const runStore = new AgentRunStore({ storagePath: path.join(homePath, "stores", "agent-runs.json") });
+  runStore.createRun(makeStoredRun({
+    runId: "run_prior_infra_failure",
+    taskId: task.id,
+    taskIdentifier: task.identifier,
+    status: "failed",
+    updatedAt: "2026-05-09T10:59:00.000Z",
+    finishedAt: "2026-05-09T10:59:00.000Z",
+    summary: "AgentRail reclaimed stale running managed run after the local runner process was no longer active.",
+  }));
+  runStore.createRun(makeStoredRun({
+    runId: "run_stale_limit",
+    taskId: task.id,
+    taskIdentifier: task.identifier,
+    status: "running",
+    updatedAt: "2026-05-09T10:00:00.000Z",
+    launch: {
+      executable: "codex",
+      args: ["exec"],
+      processId: 999999,
+    },
+  }));
+  await writeAgentEnv(homePath, {
+    AGENTRAIL_BASE_URL: harness.baseUrl,
+    AGENTRAIL_API_KEY: harness.apiKey,
+    AGENTRAIL_AGENT_ID: "agt_runner",
+    AGENTRAIL_AGENT_RUNNER: "codex",
+    AGENTRAIL_MAX_CONCURRENT_TASKS: "1",
+    AGENTRAIL_REPO_ALLOWLIST: "oxnw/agentrail",
+  });
+
+  const exitCode = await runCli(["agent", "run", "--once", "--json"], {
+    cwd: repoRoot,
+    stdout,
+    stderr,
+    agentRunner: {
+      prepareWorktree: async () => {
+        throw new Error("prepareWorktree should not run after reclaim-limit escalation");
+      },
+      launchRunner: async () => {
+        throw new Error("launchRunner should not run after reclaim-limit escalation");
+      },
+    },
+  });
+
+  assert.equal(exitCode, 0, stderr.toString());
+  assert.match(stderr.toString(), /Blocked AGEA-RUN-RECLAIM-LIMIT after 2 recent managed-run infrastructure failures/);
+  const storedTask = harness.taskQueue.getRawTask(task.id);
+  assert.equal(storedTask?.status, "blocked");
+  assert.deepEqual(storedTask?.availableActions, ["resolve_blocker"]);
+  assert.equal(storedTask?.blocker?.kind, "awaiting_user");
+  assert.equal(storedTask?.blocker?.reason, "managed_run_reclaim_limit_reached");
+  assert.match(storedTask?.blocker?.actionRequired ?? "", /Review managed runner logs/);
+  assert.match(storedTask?.blocker?.resumeInstructions ?? "", /resolve the blocker/);
+});
+
+test("agent run does not overwrite an existing awaiting-user blocker after reclaim", async (t) => {
+  const repoRoot = await mkdtemp(path.join(os.tmpdir(), "agentrail-agent-run-reclaim-preserve-blocker-"));
+  const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
+  const harness = await createHarness();
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+  const previousHome = process.env.AGENTRAIL_HOME;
+  process.env.AGENTRAIL_HOME = homePath;
+
+  t.after(async () => {
+    await rm(repoRoot, { recursive: true, force: true });
+    await rm(homePath, { recursive: true, force: true });
+    if (previousHome === undefined) delete process.env.AGENTRAIL_HOME;
+    else process.env.AGENTRAIL_HOME = previousHome;
+    await harness.close();
+  });
+
+  await writeSetupRepo(repoRoot, homePath, harness.baseUrl, false, {
+    managedRuns: {
+      runningStaleAfterMs: 1,
+      failureWindowMs: 999_999_999_999,
+      maxInfrastructureFailures: 2,
+    },
+  });
+  const task = harness.taskQueue.createTask({
+    identifier: "AGEA-RUN-RECLAIM-BLOCKED",
+    title: "Preserve blocker",
+    assignee: { id: "agt_runner", name: "Runner" },
+    assigneeAgentId: "agt_runner",
+    status: "blocked",
+    availableActions: ["resolve_blocker"],
+    blocker: {
+      kind: "awaiting_user",
+      sourceRunId: "run_existing_user_blocker",
+      sourceAgentId: "agt_runner",
+      reason: "missing_secret",
+      actionRequired: "Add the missing secret.",
+      resumeInstructions: "Resolve the blocker after adding the secret.",
+      createdAt: "2026-05-09T10:30:00.000Z",
+    },
+  });
+  const runStore = new AgentRunStore({ storagePath: path.join(homePath, "stores", "agent-runs.json") });
+  runStore.createRun(makeStoredRun({
+    runId: "run_prior_blocked_failure",
+    taskId: task.id,
+    taskIdentifier: task.identifier,
+    status: "failed",
+    updatedAt: "2026-05-09T10:59:00.000Z",
+    finishedAt: "2026-05-09T10:59:00.000Z",
+    summary: "AgentRail reclaimed stale running managed run after the local runner process was no longer active.",
+  }));
+  runStore.createRun(makeStoredRun({
+    runId: "run_stale_blocked",
+    taskId: task.id,
+    taskIdentifier: task.identifier,
+    status: "running",
+    updatedAt: "2026-05-09T10:00:00.000Z",
+    launch: {
+      executable: "codex",
+      args: ["exec"],
+      processId: 999999,
+    },
+  }));
+  await writeAgentEnv(homePath, {
+    AGENTRAIL_BASE_URL: harness.baseUrl,
+    AGENTRAIL_API_KEY: harness.apiKey,
+    AGENTRAIL_AGENT_ID: "agt_runner",
+    AGENTRAIL_AGENT_RUNNER: "codex",
+    AGENTRAIL_MAX_CONCURRENT_TASKS: "1",
+    AGENTRAIL_REPO_ALLOWLIST: "oxnw/agentrail",
+  });
+
+  const exitCode = await runCli(["agent", "run", "--once"], {
+    cwd: repoRoot,
+    stdout,
+    stderr,
+    agentRunner: {
+      prepareWorktree: async () => {
+        throw new Error("prepareWorktree should not run for blocked tasks");
+      },
+      launchRunner: async () => {
+        throw new Error("launchRunner should not run for blocked tasks");
+      },
+    },
+  });
+
+  assert.equal(exitCode, 0, stderr.toString());
+  assert.match(stderr.toString(), /already blocked for user action/);
+  const storedTask = harness.taskQueue.getRawTask(task.id);
+  assert.equal(storedTask?.status, "blocked");
+  assert.equal(storedTask?.blocker?.reason, "missing_secret");
+  assert.equal(storedTask?.blocker?.actionRequired, "Add the missing secret.");
 });
 
 test("agent run marks the run failed when worktree setup fails before launch", async (t) => {
@@ -3071,7 +3380,10 @@ async function writeSetupRepo(
   homePath: string,
   baseUrl: string,
   markdownExport: boolean,
-  options?: { runnerPolicy?: Parameters<typeof createSetupConfig>[0]["runnerPolicy"] },
+  options?: {
+    runnerPolicy?: Parameters<typeof createSetupConfig>[0]["runnerPolicy"];
+    managedRuns?: ReturnType<typeof createSetupConfig>["managedRuns"];
+  },
 ) {
   const config = createSetupConfig({
     cwd: repoRoot,
@@ -3088,7 +3400,44 @@ async function writeSetupRepo(
     markdownExport,
     runnerPolicy: options?.runnerPolicy,
   });
+  if (options?.managedRuns) {
+    config.managedRuns = options.managedRuns;
+  }
   await writeSetupFiles({ homePath, config });
+}
+
+function makeStoredRun(overrides: Partial<AgentRunRecord> & { runId: string }): AgentRunRecord {
+  const status: AgentRunStatus = overrides.status ?? "running";
+  return {
+    runId: overrides.runId,
+    agentId: overrides.agentId ?? "agt_runner",
+    runner: overrides.runner ?? "codex",
+    taskId: overrides.taskId ?? "tsk_123",
+    taskIdentifier: overrides.taskIdentifier ?? "github:oxnw/agentrail:issues/managed-run",
+    status,
+    repoPath: overrides.repoPath ?? "/tmp/repo",
+    worktreePath: overrides.worktreePath ?? "/tmp/worktree",
+    branchName: overrides.branchName ?? "agentrail/agt_runner/tsk_123",
+    promptPath: overrides.promptPath ?? null,
+    logPath: overrides.logPath ?? null,
+    handoffPath: overrides.handoffPath ?? null,
+    createdAt: overrides.createdAt ?? "2026-05-09T10:00:00.000Z",
+    startedAt: overrides.startedAt ?? "2026-05-09T10:00:01.000Z",
+    finishedAt: overrides.finishedAt ?? (["succeeded", "failed", "cancelled", "awaiting_user"].includes(status) ? "2026-05-09T10:01:00.000Z" : null),
+    updatedAt: overrides.updatedAt ?? "2026-05-09T10:01:00.000Z",
+    exitCode: overrides.exitCode ?? (status === "failed" ? 1 : null),
+    summary: overrides.summary ?? null,
+    runContextTokenHash: overrides.runContextTokenHash ?? null,
+    runContextTokenIssuedAt: overrides.runContextTokenIssuedAt ?? null,
+    userAction: overrides.userAction ?? null,
+    reports: overrides.reports ?? [],
+    reportedHandoff: overrides.reportedHandoff ?? null,
+    launch: overrides.launch ?? {
+      executable: "codex",
+      args: ["exec"],
+      processId: 999999,
+    },
+  };
 }
 
 async function writeAgentEnv(homePath: string, values: Record<string, string>) {

@@ -6,6 +6,7 @@ import path from "node:path";
 import { AgentRunStore, createRunContextToken, hashRunContextToken, type AgentRunRecord, type AgentRunReportInput, type AgentRunStatus } from "../agent-run-store.ts";
 import { parseSimpleEnv } from "../env-file.ts";
 import { buildManagedRunContextEnvelope } from "../managed-run-context.ts";
+import { resolveManagedRunReclaimPolicy, type ManagedRunReclaimPolicy } from "../managed-run-reclaim-policy.ts";
 import {
   compileRunnerExecutionPlan,
   hardenProtectedInstructionFiles,
@@ -159,6 +160,12 @@ interface TaskDetail {
     updatedAt?: string | null;
   } | null;
   acceptanceCriteria?: string[];
+  blocker?: {
+    kind?: string | null;
+    reason?: string | null;
+    actionRequired?: string | null;
+    resumeInstructions?: string | null;
+  } | null;
   context?: {
     project?: string | null;
     goal?: string | null;
@@ -526,6 +533,10 @@ async function executeAgentRun({
   });
   const worktreeRoot = path.resolve(flags.worktreeRoot ?? path.join(homePath, "worktrees", agentId));
   const runStore = createAgentRunStore(homePath, setupConfig);
+  const reclaimPolicy = resolveManagedRunReclaimPolicy({
+    config: setupConfig,
+    env: process.env,
+  });
   const runCapacity = Math.max(1, Number.parseInt(envState.values.AGENTRAIL_MAX_CONCURRENT_TASKS ?? "1", 10) || 1);
   const runnerTimeoutMs = parseRunnerTimeoutMs(envState.values.AGENTRAIL_RUNNER_TIMEOUT_SECONDS);
   let totalRuns = 0;
@@ -534,7 +545,20 @@ async function executeAgentRun({
     if (maxRuns !== undefined && totalRuns >= maxRuns) {
       return hadFailure ? 1 : 0;
     }
-    runStore.reconcileOrphanedActiveRuns(agentId, { currentProcessId: process.pid });
+    const reclaimedRuns = runStore.reconcileStaleActiveRuns(agentId, {
+      currentProcessId: process.pid,
+      policy: reclaimPolicy,
+    });
+    await handleReclaimedRuns({
+      reclaimedRuns,
+      runStore,
+      reclaimPolicy,
+      baseUrl,
+      apiKey,
+      fetchImpl,
+      agentId,
+      stderr,
+    });
     const activeRuns = runStore.countActiveRuns(agentId);
     const openSlots = Math.max(0, runCapacity - activeRuns);
     if (openSlots === 0) {
@@ -634,6 +658,67 @@ async function executeAgentRun({
       return hadFailure ? 1 : 0;
     }
   } while (true);
+}
+
+async function handleReclaimedRuns({
+  reclaimedRuns,
+  runStore,
+  reclaimPolicy,
+  baseUrl,
+  apiKey,
+  fetchImpl,
+  agentId,
+  stderr,
+}: {
+  reclaimedRuns: AgentRunRecord[];
+  runStore: AgentRunStore;
+  reclaimPolicy: ManagedRunReclaimPolicy;
+  baseUrl: string;
+  apiKey: string;
+  fetchImpl: typeof globalThis.fetch;
+  agentId: string;
+  stderr: Writer;
+}): Promise<void> {
+  for (const run of reclaimedRuns) {
+    stderr.write(`Reclaimed stale managed run ${run.runId} for ${run.taskIdentifier}: ${run.summary ?? "no summary"}\n`);
+    const recentFailures = runStore.countRecentInfrastructureFailures({
+      agentId,
+      taskId: run.taskId,
+      sinceMs: reclaimPolicy.failureWindowMs,
+    });
+    if (recentFailures < reclaimPolicy.maxInfrastructureFailures) {
+      continue;
+    }
+
+    const blocker: BlockedReportMetadata = {
+      reason: "managed_run_reclaim_limit_reached",
+      actionRequired: `Review managed runner logs for ${run.taskIdentifier} and fix the runner configuration or environment before retrying. AgentRail saw ${recentFailures} recent infrastructure failures for this task.`,
+      resumeInstructions: "Fix the runner failure, then resolve the blocker so AgentRail can start a fresh managed run.",
+    };
+    let task: TaskDetail;
+    try {
+      task = await getTaskDetail({ baseUrl, apiKey, fetchImpl, taskId: run.taskId });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      stderr.write(`Could not inspect task ${run.taskId} after reclaiming ${run.runId}: ${message}\n`);
+      continue;
+    }
+    if (task.status === "blocked" && task.blocker?.kind === "awaiting_user") {
+      stderr.write(`Task ${task.identifier} is already blocked for user action; leaving the existing blocker unchanged.\n`);
+      continue;
+    }
+    await blockTaskAwaitingUser({
+      baseUrl,
+      apiKey,
+      fetchImpl,
+      taskId: run.taskId,
+      runId: run.runId,
+      agentId,
+      blocker,
+      idempotencyKey: `managed-run-reclaim-limit:${run.runId}`,
+    });
+    stderr.write(`Blocked ${task.identifier} after ${recentFailures} recent managed-run infrastructure failures.\n`);
+  }
 }
 
 async function executeSingleTaskRun({
@@ -1859,6 +1944,7 @@ async function blockTaskAwaitingUser({
   runId,
   agentId,
   blocker,
+  idempotencyKey,
 }: {
   baseUrl: string;
   apiKey: string;
@@ -1867,6 +1953,7 @@ async function blockTaskAwaitingUser({
   runId: string;
   agentId: string;
   blocker: BlockedReportMetadata;
+  idempotencyKey?: string;
 }): Promise<unknown> {
   return await fetchJson<JsonEnvelope<unknown>>({
     baseUrl,
@@ -1881,7 +1968,7 @@ async function blockTaskAwaitingUser({
       actionRequired: blocker.actionRequired,
       resumeInstructions: blocker.resumeInstructions,
     },
-    idempotencyKey: `agent-run-blocker:${runId}`,
+    idempotencyKey: idempotencyKey ?? `agent-run-blocker:${runId}`,
   });
 }
 
