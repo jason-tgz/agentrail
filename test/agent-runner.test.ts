@@ -834,6 +834,184 @@ test("agent run wakes on review changes requested events", async (t) => {
   assert.equal(harness.taskQueue.getRawTask(task.id)?.status, "in_review");
 });
 
+test("agent run wakes on CI failure events and includes compact CI failure context", async (t) => {
+  const repoRoot = await mkdtemp(path.join(os.tmpdir(), "agentrail-agent-run-ci-events-"));
+  const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
+  const harness = await createHarness({
+    ciStatusAdapter: {
+      async getTaskCiStatus(taskId) {
+        return {
+          data: {
+            taskId,
+            submissionId: "sub_ci_wake",
+            provider: "circleci",
+            overallStatus: "failed",
+            summary: {
+              total: 3,
+              passed: 1,
+              failed: 1,
+              running: 1,
+              queued: 0,
+              cancelled: 0,
+              skipped: 0,
+            },
+            checks: [
+              { name: "unit-tests", workflow: "build", status: "failed", failureCount: 1 },
+              { name: "eslint", workflow: "lint", status: "passed", failureCount: 0 },
+            ],
+            failureSummaries: [{
+              checkName: "unit-tests",
+              workflow: "build",
+              testName: "GET /tasks/{id}/ci-status returns structured failures",
+              file: "test/ci-status-endpoint.test.js",
+              line: 44,
+              message: "Expected status 200 but received 500",
+            }],
+            flakyHints: [{
+              checkName: "unit-tests",
+              confidence: "medium",
+              reason: "same check passed on a previous pipeline for this head SHA",
+            }],
+            updatedAt: "2026-05-09T11:01:00.000Z",
+            headSha: "failed-head-sha",
+          },
+          availableActions: ["view_logs"],
+          meta: {
+            tokenBudgetHint: "standard",
+          },
+        };
+      },
+    },
+    submitTask: async (taskId, payload) => {
+      const pullRequest = readPullRequestPayload(payload);
+      return {
+        data: {
+          taskId,
+          submissionId: "sub_ci_wake_retry",
+          prUrl: "https://github.com/oxnw/agentrail/pull/129",
+          prNumber: 129,
+          head: pullRequest?.head,
+          base: pullRequest?.base,
+          headSha: pullRequest?.headSha,
+        },
+        availableActions: ["view_ci_status", "view_review_feedback"],
+      };
+    },
+  });
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+  const previousHome = process.env.AGENTRAIL_HOME;
+  process.env.AGENTRAIL_HOME = homePath;
+
+  t.after(async () => {
+    await rm(repoRoot, { recursive: true, force: true });
+    await rm(homePath, { recursive: true, force: true });
+    if (previousHome === undefined) delete process.env.AGENTRAIL_HOME;
+    else process.env.AGENTRAIL_HOME = previousHome;
+    await harness.close();
+  });
+
+  await writeSetupRepo(repoRoot, homePath, harness.baseUrl, false);
+  await writeAgentEnv(homePath, {
+    AGENTRAIL_BASE_URL: harness.baseUrl,
+    AGENTRAIL_API_KEY: harness.apiKey,
+    AGENTRAIL_AGENT_ID: "agt_runner",
+    AGENTRAIL_AGENT_RUNNER: "codex",
+    AGENTRAIL_MAX_CONCURRENT_TASKS: "1",
+    AGENTRAIL_REPO_ALLOWLIST: "oxnw/agentrail",
+  });
+  const task = harness.taskQueue.createTask({
+    identifier: "AGEA-RUN-CI",
+    title: "Wake from CircleCI failure",
+    description: "Wake a waiting runner when CircleCI fails.",
+    assignee: { id: "agt_runner", name: "Runner" },
+    assigneeAgentId: "agt_runner",
+    status: "in_review",
+    availableActions: ["view_ci_status", "view_review_feedback"],
+  });
+
+  let streamRequests = 0;
+  let ciProjected = false;
+  const fetchWithCiEventInjection: typeof globalThis.fetch = async (input, init) => {
+    const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
+    if (url.pathname === "/task-events/stream") {
+      streamRequests += 1;
+      assert.match(url.searchParams.get("eventTypes") ?? "", /task\.ci_failed/);
+      if (!ciProjected) {
+        ciProjected = true;
+        setTimeout(() => {
+          void harness.taskQueue.projectCiState(task.id, {
+            provider: "circleci",
+            overallStatus: "failed",
+            summary: {
+              total: 3,
+              passed: 1,
+              failed: 1,
+              running: 1,
+              queued: 0,
+              cancelled: 0,
+              skipped: 0,
+            },
+            headline: "unit-tests: Expected status 200 but received 500",
+            updatedAt: "2026-05-09T11:01:00.000Z",
+            headSha: "failed-head-sha",
+          });
+        }, 25);
+      }
+    }
+    return globalThis.fetch(input, init);
+  };
+
+  const runPromise = runCli(["agent", "run", "--max-runs", "1"], {
+    cwd: repoRoot,
+    stdout,
+    stderr,
+    agentRunner: {
+      fetch: fetchWithCiEventInjection,
+      sleep: async () => {
+        throw new Error("agent run should wait on task CI events instead of idle sleep polling");
+      },
+      prepareWorktree: async ({ worktreePath }) => {
+        await initGitWorktree(worktreePath);
+      },
+      launchRunner: async ({ logPath, handoffPath, worktreePath, prompt }) => {
+        assert.match(prompt, /CI status:/u);
+        assert.match(prompt, /Provider: circleci/u);
+        assert.match(prompt, /Status: failed/u);
+        assert.match(prompt, /Summary: total=3, passed=1, failed=1, running=1/u);
+        assert.match(prompt, /unit-tests \/ build: failed \(1 failure\)/u);
+        assert.match(prompt, /GET \/tasks\/\{id\}\/ci-status returns structured failures/u);
+        assert.match(prompt, /Expected status 200 but received 500/u);
+        assert.match(prompt, /test\/ci-status-endpoint\.test\.js:44/u);
+        assert.ok(handoffPath, "handoffPath must be defined");
+        await writeFile(logPath, "ci wake run\n", "utf8");
+        await writeFile(path.join(worktreePath, "README.md"), "ci wake completed\n", "utf8");
+        const commitSha = commitAll(worktreePath, "ci wake change");
+        await writeAgentRailHandoff(handoffPath, {
+          target: "agentrail",
+          summary: "Runner woke from a CI failure event.",
+          commitSha,
+        });
+        return {
+          status: "succeeded",
+          exitCode: 0,
+          summary: "Runner woke from a CI failure event.",
+        };
+      },
+      publishBranch: async () => {},
+    },
+  });
+
+  const exitCode = await Promise.race([
+    runPromise,
+    new Promise<number>((_, reject) => setTimeout(() => reject(new Error("agent run did not wake from CI failure event")), 2_000)),
+  ]);
+
+  assert.equal(exitCode, 0, stderr.toString());
+  assert.equal(streamRequests, 1);
+  assert.equal(harness.taskQueue.getRawTask(task.id)?.status, "in_review");
+});
+
 test("agent run does not replay a stale start response after blocker retry", async (t) => {
   const repoRoot = await mkdtemp(path.join(os.tmpdir(), "agentrail-agent-run-start-retry-"));
   const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
@@ -2847,6 +3025,7 @@ function captureRunContextEnv(): () => void {
 
 async function createHarness(options?: {
   submitTask?: (taskId: string, payload: unknown, idempotencyKey: string | undefined) => Promise<unknown>;
+  ciStatusAdapter?: { getTaskCiStatus?(taskId: string): Promise<unknown> | unknown };
   reviewFeedbackAdapter?: { getTaskReviewFeedback?(taskId: string): Promise<unknown> | unknown };
   agentRunStorePath?: string;
 }) {
@@ -2866,6 +3045,7 @@ async function createHarness(options?: {
     authStore,
     agentRunStore: options?.agentRunStorePath ? new AgentRunStore({ now, storagePath: options.agentRunStorePath }) : null,
     taskLifecycleStore: taskQueue,
+    ciStatusAdapter: options?.ciStatusAdapter ?? null,
     reviewFeedbackAdapter: options?.reviewFeedbackAdapter ?? null,
     now,
   });

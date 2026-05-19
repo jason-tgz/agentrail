@@ -152,6 +152,12 @@ interface TaskDetail {
   reviewOutcome?: string | null;
   prUrl?: string | null;
   prNumber?: number | null;
+  ci?: {
+    provider?: string | null;
+    overallStatus?: string | null;
+    headline?: string | null;
+    updatedAt?: string | null;
+  } | null;
   acceptanceCriteria?: string[];
   context?: {
     project?: string | null;
@@ -177,6 +183,49 @@ interface ReviewFeedbackForPrompt {
     line?: number | null;
     suggestedAction?: string | null;
   }>;
+  error?: string;
+}
+
+interface CiStatusForPrompt {
+  data?: {
+    provider?: string | null;
+    overallStatus?: string | null;
+    summary?: {
+      total?: number | null;
+      passed?: number | null;
+      failed?: number | null;
+      running?: number | null;
+      queued?: number | null;
+      cancelled?: number | null;
+      skipped?: number | null;
+    } | null;
+    checks?: Array<{
+      name?: string | null;
+      workflow?: string | null;
+      status?: string | null;
+      failureCount?: number | null;
+    }>;
+    failureSummaries?: Array<{
+      checkName?: string | null;
+      workflow?: string | null;
+      testName?: string | null;
+      file?: string | null;
+      line?: number | null;
+      message?: string | null;
+    }>;
+    flakyHints?: Array<{
+      checkName?: string | null;
+      confidence?: string | null;
+      reason?: string | null;
+    }>;
+    updatedAt?: string | null;
+    headSha?: string | null;
+  } | null;
+  availableActions?: string[];
+  meta?: {
+    tokenBudgetHint?: string | null;
+    truncatedFields?: string[];
+  } | null;
   error?: string;
 }
 
@@ -647,7 +696,22 @@ async function executeSingleTaskRun({
     fetchImpl,
     task,
   });
-  const prompt = buildPrompt({ task, repo, recipePath: managedRecipePath, branchName, handoffPath: runnerHandoffPath, contextPath, reviewFeedback });
+  const ciStatus = await fetchCiStatusForPrompt({
+    baseUrl,
+    apiKey,
+    fetchImpl,
+    task,
+  });
+  const prompt = buildPrompt({
+    task,
+    repo,
+    recipePath: managedRecipePath,
+    branchName,
+    handoffPath: runnerHandoffPath,
+    contextPath,
+    ciStatus,
+    reviewFeedback,
+  });
   const runnerPlan = compileRunnerExecutionPlan({
     runner,
     model,
@@ -1963,6 +2027,7 @@ function buildPrompt({
   branchName,
   handoffPath,
   contextPath,
+  ciStatus,
   reviewFeedback,
 }: {
   task: TaskDetail;
@@ -1971,6 +2036,7 @@ function buildPrompt({
   branchName: string;
   handoffPath: string;
   contextPath: string;
+  ciStatus: CiStatusForPrompt | null;
   reviewFeedback: ReviewFeedbackForPrompt | null;
 }): string {
   return [
@@ -1992,6 +2058,7 @@ function buildPrompt({
     Array.isArray(task.acceptanceCriteria) && task.acceptanceCriteria.length > 0
       ? `Acceptance criteria:\n${task.acceptanceCriteria.map((item) => `- ${item}`).join("\n")}`
       : "",
+    formatCiStatusForPrompt(ciStatus),
     formatReviewFeedbackForPrompt(reviewFeedback),
     ``,
     `Use the recipe file as your standing instructions.`,
@@ -2010,6 +2077,36 @@ function buildPrompt({
     `User handoff shape: {"version":1,"target":"user","summary":"...","reason":"...","actionRequired":"...","resumeInstructions":"..."}.`,
     `Do not expose secrets in output.`,
   ].filter(Boolean).join("\n");
+}
+
+async function fetchCiStatusForPrompt({
+  baseUrl,
+  apiKey,
+  fetchImpl,
+  task,
+}: {
+  baseUrl: string;
+  apiKey: string;
+  fetchImpl: typeof globalThis.fetch;
+  task: TaskDetail;
+}): Promise<CiStatusForPrompt | null> {
+  const failedCi = task.ci?.overallStatus === "failed";
+  if (!failedCi || !task.availableActions.includes("view_ci_status")) {
+    return null;
+  }
+  try {
+    const response = await fetchJson<CiStatusForPrompt>({
+      baseUrl,
+      route: `/tasks/${encodeURIComponent(task.id)}/ci-status`,
+      apiKey,
+      fetchImpl,
+    });
+    return response;
+  } catch (error) {
+    return {
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
 }
 
 async function fetchReviewFeedbackForPrompt({
@@ -2043,6 +2140,103 @@ async function fetchReviewFeedbackForPrompt({
       error: error instanceof Error ? error.message : String(error),
     };
   }
+}
+
+function formatCiStatusForPrompt(ciStatus: CiStatusForPrompt | null): string {
+  if (!ciStatus) {
+    return "";
+  }
+  if (ciStatus.error) {
+    return `CI status:\n- Unable to load CI status: ${truncateForPrompt(ciStatus.error, 300)}`;
+  }
+  const data = ciStatus.data;
+  if (!data) {
+    return "";
+  }
+  const lines = ["CI status:"];
+  if (data.provider) {
+    lines.push(`- Provider: ${data.provider}`);
+  }
+  if (data.overallStatus) {
+    lines.push(`- Status: ${data.overallStatus}`);
+  }
+  if (data.headSha) {
+    lines.push(`- Commit: ${data.headSha}`);
+  }
+  if (data.updatedAt) {
+    lines.push(`- Updated at: ${data.updatedAt}`);
+  }
+  const summary = formatCiSummary(data.summary);
+  if (summary) {
+    lines.push(`- Summary: ${summary}`);
+  }
+
+  const failedChecks = Array.isArray(data.checks)
+    ? data.checks
+      .filter((check) => check.status === "failed" || (typeof check.failureCount === "number" && check.failureCount > 0))
+      .slice(0, 5)
+    : [];
+  if (failedChecks.length > 0) {
+    lines.push("Failed checks:");
+    for (const check of failedChecks) {
+      const workflow = check.workflow ? ` / ${check.workflow}` : "";
+      const failureCount = typeof check.failureCount === "number" && check.failureCount > 0
+        ? ` (${check.failureCount} failure${check.failureCount === 1 ? "" : "s"})`
+        : "";
+      lines.push(`- ${check.name ?? "unknown check"}${workflow}: ${check.status ?? "failed"}${failureCount}`);
+    }
+  }
+
+  const failures = Array.isArray(data.failureSummaries) ? data.failureSummaries.slice(0, 5) : [];
+  if (failures.length > 0) {
+    lines.push("Failure summaries:");
+    for (const failure of failures) {
+      const location = failure.file
+        ? ` (${failure.file}${typeof failure.line === "number" ? `:${failure.line}` : ""})`
+        : "";
+      const label = [failure.checkName, failure.workflow].filter(Boolean).join(" / ") || "CI failure";
+      const testName = failure.testName ? `${truncateForPrompt(failure.testName, 180)}: ` : "";
+      const message = truncateForPrompt(failure.message ?? "", 500);
+      lines.push(`- ${label}: ${testName}${message}${location}`.trim());
+    }
+  }
+
+  const flakyHints = Array.isArray(data.flakyHints) ? data.flakyHints.slice(0, 3) : [];
+  if (flakyHints.length > 0) {
+    lines.push("Flaky hints:");
+    for (const hint of flakyHints) {
+      const confidence = hint.confidence ? ` [${hint.confidence}]` : "";
+      const checkName = hint.checkName ?? "unknown check";
+      const reason = truncateForPrompt(hint.reason ?? "", 300);
+      if (reason) {
+        lines.push(`- ${checkName}${confidence}: ${reason}`);
+      }
+    }
+  }
+
+  const truncatedFields = Array.isArray(ciStatus.meta?.truncatedFields) ? ciStatus.meta.truncatedFields : [];
+  if (truncatedFields.length > 0) {
+    lines.push(`- Truncated fields: ${truncatedFields.join(", ")}`);
+  }
+  return lines.length > 1 ? lines.join("\n") : "";
+}
+
+function formatCiSummary(summary: CiStatusForPrompt["data"] extends infer Data
+  ? Data extends { summary?: infer Summary }
+    ? Summary
+    : never
+  : never): string {
+  if (!summary || typeof summary !== "object") {
+    return "";
+  }
+  const orderedKeys = ["total", "passed", "failed", "running", "queued", "cancelled", "skipped"] as const;
+  return orderedKeys
+    .map((key) => {
+      const value = (summary as Record<string, unknown>)[key];
+      return typeof value === "number" ? `${key}=${value}` : "";
+    })
+    .filter(Boolean)
+    .join(", ");
 }
 
 function formatReviewFeedbackForPrompt(reviewFeedback: ReviewFeedbackForPrompt | null): string {

@@ -426,8 +426,7 @@ function buildDeliveryController({
         summaries.push(await projectCiStates({
           taskQueue,
           ciStatusAdapter,
-          filter: (task) => Boolean(task.source?.owner && task.source?.repo)
-            && (task.source?.provider === "github" || task.source?.provider === "linear" || task.source?.ciProvider === "github_actions"),
+          filter: isGitHubActionsCiProjectionCandidate,
           provider: "GitHub Actions",
           scope: "active GitHub-backed tasks",
         }));
@@ -453,7 +452,7 @@ function buildDeliveryController({
         logPollSummaries([await projectCiStates({
           taskQueue,
           ciStatusAdapter,
-          filter: (task) => task.source?.ciProvider === "circleci",
+          filter: isCircleCiProjectionCandidate,
           provider: "CircleCI",
           scope: "active CircleCI-backed tasks",
         })]);
@@ -517,6 +516,25 @@ function buildDeliveryController({
       }
     },
   };
+}
+
+type RuntimeTaskRecord = ReturnType<AgentTaskQueue["listRawTasks"]>[number];
+
+export function isGitHubActionsCiProjectionCandidate(task: RuntimeTaskRecord): boolean {
+  return isActiveCiProjectionCandidate(task)
+    && task.source?.ciProvider !== "circleci"
+    && (task.source?.provider === "github" || task.source?.provider === "linear" || task.source?.ciProvider === "github_actions");
+}
+
+export function isCircleCiProjectionCandidate(task: RuntimeTaskRecord): boolean {
+  return isActiveCiProjectionCandidate(task)
+    && task.source?.ciProvider === "circleci";
+}
+
+function isActiveCiProjectionCandidate(task: RuntimeTaskRecord): boolean {
+  return task.status === "in_review"
+    && Boolean(task.source?.owner && task.source?.repo)
+    && Boolean(task.source?.pullNumber || task.latestSubmissionId);
 }
 
 function normalizeInterval(value: number | null): number {

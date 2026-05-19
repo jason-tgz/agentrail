@@ -197,6 +197,7 @@ export class GitHubIssueIntakeAdapter {
           goal: `GitHub issue intake: #${payload.issueNumber}`,
         },
         source: {
+          ...existing.source,
           provider: "github",
           owner: repository.owner,
           repo: repository.repo,
@@ -226,6 +227,7 @@ export class GitHubIssueIntakeAdapter {
           goal: `GitHub issue intake: #${payload.issueNumber}`,
         },
         source: {
+          ...existing.source,
           provider: "github",
           owner: repository.owner,
           repo: repository.repo,
@@ -561,10 +563,28 @@ function githubTaskStateMatches(existing: ReturnType<AgentTaskQueue["getRawTask"
       owner: existing?.source?.owner ?? null,
       repo: existing?.source?.repo ?? null,
       issueNumber: existing?.source?.issueNumber ?? null,
+      ciProvider: existing?.source?.ciProvider ?? null,
+      projectSlug: existing?.source?.projectSlug ?? null,
+      circleciTriggerMode: existing?.source?.circleciTriggerMode ?? null,
+      circleciPipelineDefinitionId: existing?.source?.circleciPipelineDefinitionId ?? null,
       labels: existing?.source?.labels ?? [],
       assignees: existing?.source?.assignees ?? [],
     },
-  }) === stableStringify(next);
+  }) === stableStringify({
+    ...next,
+    source: {
+      provider: next.source.provider,
+      owner: next.source.owner,
+      repo: next.source.repo,
+      issueNumber: next.source.issueNumber,
+      ciProvider: "ciProvider" in next.source ? next.source.ciProvider ?? null : null,
+      projectSlug: "projectSlug" in next.source ? next.source.projectSlug ?? null : null,
+      circleciTriggerMode: "circleciTriggerMode" in next.source ? next.source.circleciTriggerMode ?? null : null,
+      circleciPipelineDefinitionId: "circleciPipelineDefinitionId" in next.source ? next.source.circleciPipelineDefinitionId ?? null : null,
+      labels: next.source.labels,
+      assignees: next.source.assignees,
+    },
+  });
 }
 
 function describeRouting(

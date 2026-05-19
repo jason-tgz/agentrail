@@ -3,7 +3,16 @@ import assert from "node:assert/strict";
 
 import { ProviderCursorStore } from "../src/provider-cursor-store.ts";
 import { AgentTaskQueue } from "../src/agent-task-queue.ts";
-import { buildRuntime, fetchAllGitHubIssues, fetchAllLinearIssues, parseNextLink, pollGitHubIssues, projectReviewStates } from "../src/server-runtime.ts";
+import {
+  buildRuntime,
+  fetchAllGitHubIssues,
+  fetchAllLinearIssues,
+  isCircleCiProjectionCandidate,
+  isGitHubActionsCiProjectionCandidate,
+  parseNextLink,
+  pollGitHubIssues,
+  projectReviewStates,
+} from "../src/server-runtime.ts";
 import { TaskEventStore } from "../src/task-event-store.ts";
 
 const now = () => new Date("2026-05-06T15:00:00.000Z");
@@ -27,6 +36,92 @@ test("buildRuntime starts without live provider configuration", () => {
   assert.ok(!("receiveWebhook" in runtime.linearIntakeAdapter));
   assert.equal(runtime.linearWebhookAdapter, null);
   assert.equal(runtime.deliveryController, null);
+});
+
+test("CI projection candidates exclude terminal shipped tasks and split CircleCI from GitHub Actions", () => {
+  const taskQueue = new AgentTaskQueue({ now });
+  const circleCiTask = taskQueue.createTask({
+    identifier: "github:oxnw/agentrail-e2e-sandbox:issues/101",
+    title: "CircleCI task",
+    description: "Submitted CircleCI task",
+    status: "in_review",
+    assignee: { id: "agt_codex", name: "Codex" },
+    assigneeAgentId: "agt_codex",
+    availableActions: ["view_ci_status", "view_review_feedback"],
+    latestSubmissionId: "ghpr_102",
+    submissions: [{
+      id: "ghpr_102",
+      summary: "Submitted fix",
+      artifacts: [],
+      checks: [],
+      notes: null,
+      submittedAt: "2026-05-19T17:09:32.849Z",
+      prUrl: "https://github.com/oxnw/agentrail-e2e-sandbox/pull/102",
+      prNumber: 102,
+      branch: "agentrail/agt_codex/tsk_circleci",
+      baseBranch: "main",
+      headSha: "circle-head-sha",
+    }],
+    source: {
+      provider: "github",
+      owner: "oxnw",
+      repo: "agentrail-e2e-sandbox",
+      issueNumber: 101,
+      pullNumber: 102,
+      branch: "agentrail/agt_codex/tsk_circleci",
+      headSha: "circle-head-sha",
+      ciProvider: "circleci",
+      projectSlug: "circleci/PquHykoWvRFZ8YUqRFv8Ae/NMPTTkVpcJUhKtTusWTrj1",
+    },
+  });
+  const githubActionsTask = taskQueue.createTask({
+    identifier: "github:oxnw/agentrail-e2e-sandbox:issues/102",
+    title: "GitHub Actions task",
+    description: "Submitted GitHub Actions task",
+    status: "in_review",
+    assignee: { id: "agt_codex", name: "Codex" },
+    assigneeAgentId: "agt_codex",
+    availableActions: ["view_ci_status", "view_review_feedback"],
+    latestSubmissionId: "ghpr_103",
+    source: {
+      provider: "github",
+      owner: "oxnw",
+      repo: "agentrail-e2e-sandbox",
+      issueNumber: 102,
+      pullNumber: 103,
+      branch: "agentrail/agt_codex/tsk_github_actions",
+      headSha: "actions-head-sha",
+      ciProvider: "github_actions",
+    },
+  });
+  const shippedTask = taskQueue.createTask({
+    identifier: "github:oxnw/agentrail-e2e-sandbox:issues/103",
+    title: "Shipped task",
+    description: "Already shipped task",
+    status: "done",
+    assignee: { id: "agt_codex", name: "Codex" },
+    assigneeAgentId: "agt_codex",
+    availableActions: ["rollback"],
+    latestSubmissionId: "ghpr_104",
+    source: {
+      provider: "github",
+      owner: "oxnw",
+      repo: "agentrail-e2e-sandbox",
+      issueNumber: 103,
+      pullNumber: 104,
+      branch: "agentrail/agt_codex/tsk_shipped",
+      headSha: "shipped-head-sha",
+      ciProvider: "circleci",
+      projectSlug: "circleci/PquHykoWvRFZ8YUqRFv8Ae/NMPTTkVpcJUhKtTusWTrj1",
+    },
+  });
+
+  assert.equal(isCircleCiProjectionCandidate(circleCiTask), true);
+  assert.equal(isGitHubActionsCiProjectionCandidate(circleCiTask), false);
+  assert.equal(isGitHubActionsCiProjectionCandidate(githubActionsTask), true);
+  assert.equal(isCircleCiProjectionCandidate(githubActionsTask), false);
+  assert.equal(isCircleCiProjectionCandidate(shippedTask), false);
+  assert.equal(isGitHubActionsCiProjectionCandidate(shippedTask), false);
 });
 
 test("buildRuntime submit adapter calls GitHub API, not AgentRail public base URL", async () => {

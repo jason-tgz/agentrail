@@ -370,6 +370,34 @@ describe("GitHubIssueIntakeAdapter", () => {
     queue.updateTask(first.taskId, {
       status: "in_review",
       availableActions: ["ship", "view_ci_status", "view_review_feedback"],
+      latestSubmissionId: "ghpr_123",
+      submissions: [{
+        id: "ghpr_123",
+        summary: "Submitted fix",
+        artifacts: [],
+        checks: [],
+        notes: null,
+        submittedAt: "2026-05-19T17:00:00.000Z",
+        prUrl: "https://github.com/oxnw/agentrail/pull/123",
+        prNumber: 123,
+        branch: "agentrail/agt_codex/tsk_submitted",
+        baseBranch: "main",
+        headSha: "submitted-head-sha",
+      }],
+      source: {
+        provider: "github",
+        owner: "oxnw",
+        repo: "agentrail",
+        issueNumber: 26,
+        pullNumber: 123,
+        prUrl: "https://github.com/oxnw/agentrail/pull/123",
+        branch: "agentrail/agt_codex/tsk_submitted",
+        baseBranch: "main",
+        headSha: "submitted-head-sha",
+        submissionId: "ghpr_123",
+        ciProvider: "circleci",
+        projectSlug: "circleci/PquHykoWvRFZ8YUqRFv8Ae/NMPTTkVpcJUhKtTusWTrj1",
+      },
     });
 
     const second = await adapter.ingest({
@@ -388,6 +416,14 @@ describe("GitHubIssueIntakeAdapter", () => {
     assert.strictEqual(stored!.title, "Submitted task with sparse edit");
     assert.strictEqual(stored!.status, "in_review");
     assert.deepStrictEqual(stored!.availableActions, ["ship", "view_ci_status", "view_review_feedback"]);
+    assert.strictEqual(stored!.source?.pullNumber, 123);
+    assert.strictEqual(stored!.source?.prUrl, "https://github.com/oxnw/agentrail/pull/123");
+    assert.strictEqual(stored!.source?.branch, "agentrail/agt_codex/tsk_submitted");
+    assert.strictEqual(stored!.source?.baseBranch, "main");
+    assert.strictEqual(stored!.source?.headSha, "submitted-head-sha");
+    assert.strictEqual(stored!.source?.submissionId, "ghpr_123");
+    assert.strictEqual(stored!.source?.ciProvider, "circleci");
+    assert.strictEqual(stored!.source?.projectSlug, "circleci/PquHykoWvRFZ8YUqRFv8Ae/NMPTTkVpcJUhKtTusWTrj1");
   });
 
   it("classifies identical repeat intake as unchanged", async () => {
