@@ -12,6 +12,11 @@ import {
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import path from "node:path";
 
+import {
+  DEFAULT_MANAGED_RUN_RECLAIM_POLICY,
+  type ManagedRunReclaimPolicy,
+} from "./managed-run-reclaim-policy.ts";
+
 export type AgentRunStatus =
   | "starting"
   | "running"
@@ -110,6 +115,18 @@ const ACTIVE_RUN_STATUSES = new Set<AgentRunStatus>([
   "starting",
   "running",
 ]);
+
+const INFRASTRUCTURE_FAILURE_REASONS = new Set([
+  "runner_execution_failed",
+  "managed_run_reclaim_limit_reached",
+]);
+
+const INFRASTRUCTURE_FAILURE_SUMMARY_PATTERNS = [
+  /\bAgentRail reclaimed stale (?:starting|running) managed run\b/iu,
+  /\bRunner did not write a valid handoff file\b/iu,
+  /\bRunner handoff .* did not provide a commitSha\b/iu,
+  /\brunner execution failed\b/iu,
+];
 
 const REPORT_STATUSES = new Set<AgentRunReportStatus>([
   "progress",
@@ -393,6 +410,19 @@ function removeStaleLock(lockPath: string): boolean {
   }
 }
 
+function isInfrastructureRunFailure(run: AgentRunRecord): boolean {
+  if (run.userAction?.reason && INFRASTRUCTURE_FAILURE_REASONS.has(run.userAction.reason)) {
+    return true;
+  }
+  const text = [
+    run.summary,
+    run.userAction?.reason,
+    ...run.reports.map((report) => report.summary),
+  ].filter((value): value is string => typeof value === "string" && value.length > 0).join("\n");
+
+  return INFRASTRUCTURE_FAILURE_SUMMARY_PATTERNS.some((pattern) => pattern.test(text));
+}
+
 export class AgentRunStore {
   private readonly now: () => Date;
   private readonly storagePath: string | undefined;
@@ -463,6 +493,26 @@ export class AgentRunStore {
       staleAfterMs?: number;
     } = {},
   ): AgentRunRecord[] {
+    return this.reconcileStaleActiveRuns(agentId, {
+      currentProcessId,
+      policy: {
+        ...DEFAULT_MANAGED_RUN_RECLAIM_POLICY,
+        startingStaleAfterMs: staleAfterMs,
+        runningStaleAfterMs: staleAfterMs,
+      },
+    });
+  }
+
+  reconcileStaleActiveRuns(
+    agentId: string,
+    {
+      currentProcessId,
+      policy,
+    }: {
+      currentProcessId?: number | null;
+      policy: ManagedRunReclaimPolicy;
+    },
+  ): AgentRunRecord[] {
     return this.withStorageLock(() => {
       const reclaimed: AgentRunRecord[] = [];
       const nowIso = this.now().toISOString();
@@ -483,16 +533,29 @@ export class AgentRunStore {
         }
         const updatedAtMs = Date.parse(existing.updatedAt);
         const ageMs = Number.isFinite(updatedAtMs) ? Math.max(0, nowMs - updatedAtMs) : Number.POSITIVE_INFINITY;
+        const staleAfterMs = existing.status === "starting"
+          ? policy.startingStaleAfterMs
+          : policy.runningStaleAfterMs;
         if (ageMs < staleAfterMs) {
           continue;
         }
+        const summary = `AgentRail reclaimed stale ${existing.status} managed run after the local runner process was no longer active.`;
         const updated = normalizeRunRecord({
           ...existing,
           status: "failed",
           exitCode: existing.exitCode ?? 1,
-          summary: "AgentRail reclaimed an orphaned active run after the local runner restarted.",
+          summary,
           finishedAt: nowIso,
           updatedAt: nowIso,
+          reports: [
+            ...existing.reports,
+            {
+              status: "progress",
+              summary,
+              createdAt: nowIso,
+              handoff: null,
+            },
+          ],
         });
         if (!updated) {
           throw new Error(`Invalid reclaimed agent run record for ${existing.runId}.`);
@@ -505,6 +568,30 @@ export class AgentRunStore {
       }
       return reclaimed;
     });
+  }
+
+  countRecentInfrastructureFailures({
+    agentId,
+    taskId,
+    sinceMs,
+  }: {
+    agentId: string;
+    taskId: string;
+    sinceMs: number;
+  }): number {
+    this.reload();
+    const nowMs = this.now().getTime();
+    const cutoffMs = nowMs - Math.max(0, sinceMs);
+    return [...this.runs.values()].filter((run) => {
+      if (run.agentId !== agentId || run.taskId !== taskId || run.status !== "failed") {
+        return false;
+      }
+      const timestampMs = Date.parse(run.finishedAt ?? run.updatedAt);
+      if (!Number.isFinite(timestampMs) || timestampMs < cutoffMs) {
+        return false;
+      }
+      return isInfrastructureRunFailure(run);
+    }).length;
   }
 
   verifyRunContextToken(runId: string, token: string): AgentRunRecord | null {

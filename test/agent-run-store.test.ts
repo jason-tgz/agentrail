@@ -5,6 +5,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import test from "node:test";
 
 import { AgentRunStore, type AgentRunStatus } from "../src/agent-run-store.ts";
+import { DEFAULT_MANAGED_RUN_RECLAIM_POLICY } from "../src/managed-run-reclaim-policy.ts";
 
 function makeRun(runId: string, status: AgentRunStatus = "starting") {
   return {
@@ -120,6 +121,136 @@ test("AgentRunStore reclaims orphaned active runs from dead processes", () => {
   assert.equal(store.getRun("run_orphaned")?.status, "failed");
   assert.equal(store.getRun("run_live")?.status, "running");
   assert.equal(store.countActiveRuns("agt_claudia"), 1);
+});
+
+test("AgentRunStore applies status-specific stale run thresholds and records audit reports", () => {
+  const store = new AgentRunStore({
+    now: () => new Date("2026-05-18T15:10:00.000Z"),
+  });
+  store.createRun({
+    ...makeRun("run_old_starting", "starting"),
+    taskId: "tsk_starting",
+    updatedAt: "2026-05-18T15:07:30.000Z",
+    launch: { executable: "codex", args: ["exec"], processId: 999999 },
+  });
+  store.createRun({
+    ...makeRun("run_recent_running", "running"),
+    taskId: "tsk_recent_running",
+    updatedAt: "2026-05-18T15:07:30.000Z",
+    launch: { executable: "codex", args: ["exec"], processId: 999999 },
+  });
+  store.createRun({
+    ...makeRun("run_old_running", "running"),
+    taskId: "tsk_old_running",
+    updatedAt: "2026-05-18T15:00:00.000Z",
+    launch: { executable: "codex", args: ["exec"], processId: 999999 },
+  });
+  store.createRun({
+    ...makeRun("run_waiting", "awaiting_user"),
+    taskId: "tsk_waiting",
+    updatedAt: "2026-05-18T14:00:00.000Z",
+    launch: { executable: "codex", args: ["exec"], processId: 999999 },
+  });
+
+  const reclaimed = store.reconcileStaleActiveRuns("agt_claudia", {
+    currentProcessId: process.pid,
+    policy: {
+      ...DEFAULT_MANAGED_RUN_RECLAIM_POLICY,
+      startingStaleAfterMs: 60_000,
+      runningStaleAfterMs: 5 * 60_000,
+    },
+  });
+
+  assert.deepEqual(reclaimed.map((run) => run.runId), ["run_old_starting", "run_old_running"]);
+  const oldStarting = store.getRun("run_old_starting");
+  assert.equal(oldStarting?.status, "failed");
+  assert.match(oldStarting?.summary ?? "", /reclaimed stale starting managed run/);
+  assert.equal(oldStarting?.reports.at(-1)?.status, "progress");
+  assert.match(oldStarting?.reports.at(-1)?.summary ?? "", /reclaimed stale starting managed run/);
+  assert.equal(store.getRun("run_recent_running")?.status, "running");
+  assert.equal(store.getRun("run_waiting")?.status, "awaiting_user");
+});
+
+test("AgentRunStore does not reclaim active runs from the current or live process", () => {
+  const store = new AgentRunStore({
+    now: () => new Date("2026-05-18T15:10:00.000Z"),
+  });
+  store.createRun({
+    ...makeRun("run_current_process", "running"),
+    updatedAt: "2026-05-18T14:00:00.000Z",
+    launch: { executable: "codex", args: ["exec"], processId: process.pid },
+  });
+  store.createRun({
+    ...makeRun("run_live_process", "running"),
+    taskId: "tsk_live",
+    updatedAt: "2026-05-18T14:00:00.000Z",
+    launch: { executable: "codex", args: ["exec"], processId: process.pid },
+  });
+
+  const reclaimed = store.reconcileStaleActiveRuns("agt_claudia", {
+    currentProcessId: process.pid,
+    policy: {
+      ...DEFAULT_MANAGED_RUN_RECLAIM_POLICY,
+      runningStaleAfterMs: 1,
+    },
+  });
+
+  assert.deepEqual(reclaimed, []);
+  assert.equal(store.getRun("run_current_process")?.status, "running");
+  assert.equal(store.getRun("run_live_process")?.status, "running");
+});
+
+test("AgentRunStore counts recent task-specific infrastructure failures", () => {
+  const store = new AgentRunStore({
+    now: () => new Date("2026-05-18T15:10:00.000Z"),
+  });
+  store.createRun({
+    ...makeRun("run_reclaimed", "failed"),
+    updatedAt: "2026-05-18T15:05:00.000Z",
+    finishedAt: "2026-05-18T15:05:00.000Z",
+    summary: "AgentRail reclaimed stale running managed run after the local runner process was no longer active.",
+  });
+  const runnerFailure = store.createRun({
+    ...makeRun("run_runner_failure", "running"),
+    updatedAt: "2026-05-18T15:06:00.000Z",
+  });
+  store.reportRun(runnerFailure.runId, {
+    status: "blocked",
+    summary: "spawn codex ENOENT",
+    reason: "runner_execution_failed",
+    actionRequired: "Install Codex.",
+    resumeInstructions: "Install Codex and resolve blocker.",
+  });
+  store.updateRun(runnerFailure.runId, {
+    status: "failed",
+    finishedAt: "2026-05-18T15:06:00.000Z",
+    exitCode: 1,
+  });
+  store.createRun({
+    ...makeRun("run_old_failure", "failed"),
+    updatedAt: "2026-05-18T13:00:00.000Z",
+    finishedAt: "2026-05-18T13:00:00.000Z",
+    summary: "AgentRail reclaimed stale running managed run after the local runner process was no longer active.",
+  });
+  store.createRun({
+    ...makeRun("run_other_task", "failed"),
+    taskId: "tsk_other",
+    updatedAt: "2026-05-18T15:08:00.000Z",
+    finishedAt: "2026-05-18T15:08:00.000Z",
+    summary: "AgentRail reclaimed stale running managed run after the local runner process was no longer active.",
+  });
+  store.createRun({
+    ...makeRun("run_product_failure", "failed"),
+    updatedAt: "2026-05-18T15:09:00.000Z",
+    finishedAt: "2026-05-18T15:09:00.000Z",
+    summary: "CI failed.",
+  });
+
+  assert.equal(store.countRecentInfrastructureFailures({
+    agentId: "agt_claudia",
+    taskId: "tsk_123",
+    sinceMs: 60 * 60_000,
+  }), 2);
 });
 
 test("AgentRunStore honors zero limit", () => {
