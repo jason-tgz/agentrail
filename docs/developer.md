@@ -89,6 +89,12 @@ agentrail provider connect linear
 
 The CLI writes local provider env files and masks secret prompts.
 
+Provider connect is the setup path. It validates the provider, runs readiness,
+applies safe local fixes, and exits non-zero with classified next steps when a
+repo or remote setting still needs user action. `agentrail provider test
+<provider>` uses the same readiness engine as `agentrail provider doctor
+<provider>`, so it should not disagree with doctor output.
+
 `agentrail provider connect circleci` also verifies the stored project slug,
 checks for `.circleci/config.yml`, creates a starter config for straightforward
 Node repos when it is missing, discovers CircleCI pipeline definitions, and

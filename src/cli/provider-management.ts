@@ -12,7 +12,6 @@ import { createPromptSession, type PromptSession } from "./prompt.ts";
 import {
   buildGitHubWebhookUrl,
   registerGitHubWebhook,
-  verifyGitHubWebhookMetadata,
   type GitHubWebhookMetadata,
 } from "../github-webhook-registration.ts";
 import {
@@ -124,15 +123,12 @@ export async function runProviderCommand(argv: string[], {
   if (subcommand === "test") {
     const provider = parseProviderName(maybeProvider);
     const env = await readSimpleEnv(providerEnvPathForHome(homePath));
-    const result = await testProvider(provider, config.providers ?? {}, env, {
-      fetch: fetchImpl ?? globalThis.fetch,
-      repos: config.repos ?? [],
-    });
-    if (!result.ok) {
-      stderr.write(`${result.message}\n`);
+    const report = await evaluateProviderReadiness(provider, config, env, fetchImpl ?? globalThis.fetch);
+    if (report.status !== "ready") {
+      stderr.write(renderReadinessReport(report));
       return 1;
     }
-    stdout.write(`${result.message}\n`);
+    stdout.write(`${renderReadinessSummary(report)}\n`);
     return 0;
   }
 
@@ -992,12 +988,6 @@ async function verifyCircleCiConnection({
   }
 }
 
-function collectCircleCiProjectSlugs(repos: SetupConfigLike["repos"]): string[] {
-  return [...new Set((repos ?? [])
-    .map((repo) => normalizeCircleCiProjectSlug(repo.circleciProjectSlug))
-    .filter((value): value is string => Boolean(value)))];
-}
-
 function renderCircleCiProjectSlugs(repos: SetupConfigLike["repos"]): string[] {
   const configuredRepos = (repos ?? [])
     .filter((repo) => typeof repo.circleciProjectSlug === "string" && repo.circleciProjectSlug.trim().length > 0);
@@ -1091,116 +1081,6 @@ function renderProviderStatus(provider: ProviderName, providers: ProviderConfig,
   ].join("\n");
 }
 
-async function testProvider(
-  provider: ProviderName,
-  providers: ProviderConfig,
-  env: Record<string, string>,
-  {
-    fetch,
-    repos = [],
-  }: {
-    fetch: typeof globalThis.fetch;
-    repos?: SetupConfigLike["repos"];
-  },
-): Promise<{ ok: boolean; message: string }> {
-  if (provider === "github") {
-    const tokenEnv = providers.github?.tokenEnv ?? "GITHUB_TOKEN";
-    if (providers.github?.mode !== "real") {
-      return { ok: false, message: "GitHub is not connected yet. Run `agentrail provider connect github`." };
-    }
-    const token = resolveConfiguredValue(tokenEnv, env);
-    if (!token) {
-      return { ok: false, message: `GitHub is configured, but ${tokenEnv} is not available in ~/.agentrail/provider.env or the current shell.` };
-    }
-    const deliveryMode = normalizeDeliveryMode(providers.github?.deliveryMode, "polling");
-    const webhookSecretEnv = providers.github?.webhookSecretEnv ?? "GITHUB_WEBHOOK_SECRET";
-    if (deliveryMode === "webhook" && !resolveConfiguredValue(webhookSecretEnv, env)) {
-      return { ok: false, message: `GitHub webhook mode is configured, but ${webhookSecretEnv} is not available in ~/.agentrail/provider.env or the current shell.` };
-    }
-    const registeredWebhooks = normalizeGitHubWebhookMetadata(providers.github?.registeredWebhooks);
-    if (deliveryMode === "webhook" && registeredWebhooks.length === 0) {
-      return {
-        ok: false,
-        message: "GitHub webhook mode is configured, but no registered GitHub webhook metadata exists. Re-run `agentrail provider connect github --delivery-mode webhook`.",
-      };
-    }
-    if (deliveryMode === "webhook") {
-      const configuredRepoSlugs = configuredGitHubRepoSlugs(repos);
-      const registeredRepoSlugs = new Set(registeredWebhooks.map((hook) => hook.repoSlug));
-      const missingRepoSlugs = configuredRepoSlugs.filter((repoSlug) => !registeredRepoSlugs.has(repoSlug));
-      if (missingRepoSlugs.length > 0) {
-        return {
-          ok: false,
-          message: `GitHub webhook mode is configured, but missing registered GitHub webhook metadata for configured repositories: ${missingRepoSlugs.join(", ")}. Re-run \`agentrail provider connect github --delivery-mode webhook\`.`,
-        };
-      }
-    }
-    try {
-      await verifyGitHubConnection({ token, fetch });
-      await verifyGitHubRepoAccess({ token, fetch, repos });
-      if (deliveryMode === "webhook") {
-        await verifyGitHubWebhookMetadata({ token, fetch, metadata: registeredWebhooks });
-      }
-    } catch (error) {
-      return { ok: false, message: error instanceof Error ? error.message : String(error) };
-    }
-    return {
-      ok: true,
-      message: `GitHub connection test passed. AgentRail can authenticate ${tokenEnv}, access configured repositories, and use ${deliveryMode} delivery. Restart AgentRail server if it was already running before this token changed.`,
-    };
-  }
-
-  if (provider === "circleci") {
-    const tokenEnv = providers.circleci?.tokenEnv ?? "CIRCLECI_TOKEN";
-    const webhookSecretEnv = providers.circleci?.webhookSecretEnv ?? "CIRCLECI_WEBHOOK_SECRET";
-    if (providers.circleci?.mode !== "real") {
-      return { ok: false, message: "CircleCI is not connected yet. Run `agentrail provider connect circleci`." };
-    }
-    const token = resolveConfiguredValue(tokenEnv, env);
-    if (!token) {
-      return { ok: false, message: `CircleCI is configured, but ${tokenEnv} is not available in ~/.agentrail/provider.env or the current shell.` };
-    }
-    const projectSlugs = collectCircleCiProjectSlugs(repos);
-    if (projectSlugs.length === 0) {
-      return {
-        ok: false,
-        message: "CircleCI is configured, but no CircleCI project slug is stored for any connected repo. Re-run `agentrail provider connect circleci`.",
-      };
-    }
-    const deliveryMode = normalizeDeliveryMode(providers.circleci?.deliveryMode, "polling");
-    if (deliveryMode === "webhook" && !resolveConfiguredValue(webhookSecretEnv, env)) {
-      return { ok: false, message: `CircleCI is configured, but ${webhookSecretEnv} is not available in ~/.agentrail/provider.env or the current shell.` };
-    }
-    try {
-      await verifyCircleCiConnection({
-        token,
-        fetch,
-        projectSlugs,
-      });
-    } catch (error) {
-      return { ok: false, message: error instanceof Error ? error.message : String(error) };
-    }
-    return {
-      ok: true,
-      message: `CircleCI connection test passed. AgentRail can authenticate ${tokenEnv}, access ${projectSlugs.length} configured CircleCI project slug${projectSlugs.length === 1 ? "" : "s"}, and use ${deliveryMode} delivery.`,
-    };
-  }
-
-  const tokenEnv = providers.linear?.tokenEnv ?? "LINEAR_API_KEY";
-  if (providers.linear?.mode !== "real") {
-    return { ok: false, message: "Linear is not connected yet. Run `agentrail provider connect linear`." };
-  }
-  if (!resolveConfiguredValue(tokenEnv, env)) {
-    return { ok: false, message: `Linear is configured, but ${tokenEnv} is not available in ~/.agentrail/provider.env or the current shell.` };
-  }
-  const deliveryMode = normalizeDeliveryMode(providers.linear?.deliveryMode ?? providers.linear?.syncMode, "polling");
-  const webhookSecretEnv = providers.linear?.webhookSecretEnv ?? "LINEAR_WEBHOOK_SECRET";
-  if (deliveryMode === "webhook" && !resolveConfiguredValue(webhookSecretEnv, env)) {
-    return { ok: false, message: `Linear webhook mode is configured, but ${webhookSecretEnv} is not available in ~/.agentrail/provider.env or the current shell.` };
-  }
-  return { ok: true, message: `Linear looks configured. AgentRail can read ${tokenEnv} and use ${deliveryMode} delivery.` };
-}
-
 async function verifyGitHubConnection({
   token,
   fetch,
@@ -1226,36 +1106,6 @@ async function verifyGitHubConnection({
   }
 
   await response.json().catch(() => null);
-}
-
-async function verifyGitHubRepoAccess({
-  token,
-  fetch,
-  repos = [],
-}: {
-  token: string;
-  fetch: typeof globalThis.fetch;
-  repos?: SetupConfigLike["repos"];
-}): Promise<void> {
-  const slugs = [...new Set((repos ?? [])
-    .map((repo) => typeof repo?.slug === "string" ? repo.slug.trim() : "")
-    .filter((slug) => /^[^/\s]+\/[^/\s]+$/u.test(slug)))];
-  for (const slug of slugs) {
-    const response = await fetch(`https://api.github.com/repos/${slug}`, {
-      headers: githubHeaders(token),
-    });
-    if (!response.ok) {
-      const text = await response.text().catch(() => "");
-      throw new Error(
-        response.status === 401 || response.status === 403
-          ? `GitHub connection test failed: GitHub rejected the token for ${slug}.`
-          : response.status === 404
-            ? `GitHub connection test failed: token cannot access ${slug}.`
-            : `GitHub connection test failed for ${slug}: ${response.status} ${text.slice(0, 200)}`.trim(),
-      );
-    }
-    await response.json().catch(() => null);
-  }
 }
 
 function configuredGitHubRepoSlugs(repos: SetupConfigLike["repos"]): string[] {

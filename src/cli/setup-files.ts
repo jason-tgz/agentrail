@@ -126,6 +126,7 @@ function renderSetupReadme(config: SetupConfig): string {
     "- Use `agentrail provider connect circleci` to connect CircleCI, choose polling or webhook delivery, and paste the full CircleCI project slug for each connected repo.",
     "  AgentRail verifies project access, creates `.circleci/config.yml` for straightforward Node repos when missing, configures an API-trigger fallback when CircleCI exposes a pipeline definition, and reports exact external blockers when setup cannot be fixed locally.",
     "- Use `agentrail provider connect linear` to connect Linear and choose polling or webhook delivery.",
+    "- `agentrail provider test <provider>` runs the same readiness check as `agentrail provider doctor <provider>`; it verifies setup for AgentRail's provider lifecycle, not only token access.",
     "- Use `agentrail linear import ENG-123` to import a Linear issue locally.",
     "- Use `agentrail provider list` to review which providers are configured locally.",
     "- Interactive provider commands ask you to paste secrets into hidden prompts, then save them into `~/.agentrail/provider.env` for local use.",

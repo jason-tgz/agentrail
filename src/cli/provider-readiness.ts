@@ -3,8 +3,27 @@ import { access, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
 
 import type { ConnectedRepo, SetupConfigLike } from "./agentrail-home.ts";
+import {
+  buildGitHubWebhookUrl,
+  GITHUB_WEBHOOK_EVENTS,
+  listGitHubWebhooks,
+  type GitHubWebhookMetadata,
+} from "../github-webhook-registration.ts";
 
 type ProviderName = "github" | "circleci" | "linear";
+
+export type ReadinessProblemKind =
+  | "missing_file"
+  | "missing_config"
+  | "missing_env"
+  | "remote_setting"
+  | "repo_linkage";
+
+export interface ReadinessRemediation {
+  mode: "autofix" | "manual";
+  summary: string;
+  command?: string;
+}
 
 export interface ReadinessCheck {
   id: string;
@@ -13,6 +32,8 @@ export interface ReadinessCheck {
   category: "auth" | "remote" | "repo" | "policy" | "runtime";
   details: string;
   repoSlug?: string;
+  problemKind?: ReadinessProblemKind;
+  remediation?: ReadinessRemediation;
   autofixable?: boolean;
   fixKind?: "github_actions_workflow" | "circleci_config" | "circleci_trigger_strategy";
   circleciPipelineDefinitions?: CircleCiPipelineDefinition[];
@@ -84,6 +105,17 @@ export function renderReadinessReport(report: ProviderReadinessReport): string {
     const prefix = check.status === "pass" ? "PASS" : check.status === "warn" ? "WARN" : "FAIL";
     const scope = check.repoSlug ? ` (${check.repoSlug})` : "";
     lines.push(`- [${prefix}] ${check.label}${scope}: ${check.details}`);
+    if (check.status === "fail") {
+      if (check.problemKind) {
+        lines.push(`  Type: ${check.problemKind}`);
+      }
+      if (check.remediation) {
+        lines.push(`  Fix: ${check.remediation.summary}`);
+        if (check.remediation.command) {
+          lines.push(`  Command: ${check.remediation.command}`);
+        }
+      }
+    }
   }
   lines.push("");
   return lines.join("\n");
@@ -103,14 +135,36 @@ async function evaluateGitHubReadiness(
   const checks: ReadinessCheck[] = [];
   const provider = config.providers?.github;
   if (provider?.mode !== "real") {
-    checks.push(fail("github_connected", "GitHub connected", "GitHub is not connected yet. Run `agentrail provider connect github`.", "auth"));
+    checks.push(failCheck({
+      id: "github_connected",
+      label: "GitHub connected",
+      details: "GitHub is not connected yet.",
+      category: "auth",
+      problemKind: "missing_config",
+      remediation: {
+        mode: "manual",
+        summary: "Run `agentrail provider connect github` and choose polling or webhook delivery.",
+        command: "agentrail provider connect github",
+      },
+    }));
     return blockedReport("github", checks);
   }
 
   const tokenEnv = provider.tokenEnv ?? "GITHUB_TOKEN";
   const token = resolveConfiguredValue(tokenEnv, env);
   if (!token) {
-    checks.push(fail("github_token", "GitHub token available", `${tokenEnv} is not available in ~/.agentrail/provider.env or the current shell.`, "auth"));
+    checks.push(failCheck({
+      id: "github_token",
+      label: "GitHub token available",
+      details: `${tokenEnv} is not available in ~/.agentrail/provider.env or the current shell.`,
+      category: "auth",
+      problemKind: "missing_env",
+      remediation: {
+        mode: "manual",
+        summary: `Export ${tokenEnv} in this shell or re-run GitHub connect so AgentRail writes it to ~/.agentrail/provider.env.`,
+        command: "agentrail provider connect github",
+      },
+    }));
     return blockedReport("github", checks);
   }
   checks.push(pass("github_token", "GitHub token available", `${tokenEnv} is available.`, "auth"));
@@ -123,14 +177,74 @@ async function evaluateGitHubReadiness(
     return blockedReport("github", checks);
   }
 
-  const repos = configuredGitHubRepos(config.repos);
+  const deliveryMode = provider.deliveryMode === "webhook" ? "webhook" : "polling";
+  const registeredWebhooks = normalizeGitHubWebhookMetadata(provider.registeredWebhooks);
+  const webhookBaseReady = deliveryMode !== "webhook" || addWebhookBaseChecks({
+    checks,
+    provider: "github",
+    secretEnvName: provider.webhookSecretEnv ?? "GITHUB_WEBHOOK_SECRET",
+    env,
+    baseUrl: config.server?.baseUrl ?? "",
+    endpointPath: "/providers/github/webhooks",
+  });
+
+  const repos = configuredRepos(config.repos);
+  if (repos.length === 0) {
+    checks.push(failCheck({
+      id: "github_repos_configured",
+      label: "Configured repositories",
+      details: "No repositories are configured in AgentRail config.",
+      category: "repo",
+      problemKind: "repo_linkage",
+      remediation: {
+        mode: "manual",
+        summary: "Run `agentrail init` from the repository you want AgentRail to manage, or add the repository to AgentRail config.",
+        command: "agentrail init",
+      },
+    }));
+    return finalizeReport("github", checks);
+  }
+
   for (const repo of repos) {
+    const repoLinkageOk = await addRepoLinkageChecks({ checks, repo, provider: "github" });
+    if (!repoLinkageOk) {
+      continue;
+    }
+
     try {
       await verifyGitHubRepo(token, repo.slug, fetchImpl);
       checks.push(pass(`github_repo_access:${repo.slug}`, "Repository access", "AgentRail can access the repository.", "remote", repo.slug));
     } catch (error) {
       checks.push(fail(`github_repo_access:${repo.slug}`, "Repository access", errorMessage(error), "remote", repo.slug));
       continue;
+    }
+
+    if (deliveryMode === "webhook" && webhookBaseReady) {
+      const metadata = registeredWebhooks.find((hook) => hook.repoSlug === repo.slug);
+      if (!metadata) {
+        checks.push(failCheck({
+          id: `github_webhook_metadata:${repo.slug}`,
+          label: "GitHub webhook registration",
+          details: "No registered GitHub webhook metadata is stored for this configured repository.",
+          category: "remote",
+          repoSlug: repo.slug,
+          problemKind: "remote_setting",
+          remediation: {
+            mode: "manual",
+            summary: "Re-run GitHub connect in webhook mode so AgentRail registers or updates the repository webhook.",
+            command: "agentrail provider connect github --delivery-mode webhook",
+          },
+        }));
+      } else {
+        await addGitHubWebhookRemoteCheck({
+          checks,
+          token,
+          repoSlug: repo.slug,
+          metadata,
+          expectedUrl: buildGitHubWebhookUrl(config.server?.baseUrl ?? ""),
+          fetchImpl,
+        });
+      }
     }
 
     if (repo.circleciProjectSlug) {
@@ -140,15 +254,21 @@ async function evaluateGitHubReadiness(
 
     const localWorkflowFiles = await listGitHubWorkflowFiles(repo.path);
     if (localWorkflowFiles.length === 0) {
-      checks.push(fail(
-        `github_actions_files:${repo.slug}`,
-        "GitHub Actions workflow files",
-        "No workflow files were found under `.github/workflows`. AgentRail cannot verify GitHub-based CI for PRs without a workflow.",
-        "repo",
-        repo.slug,
-        true,
-        "github_actions_workflow",
-      ));
+      checks.push(failCheck({
+        id: `github_actions_files:${repo.slug}`,
+        label: "GitHub Actions workflow files",
+        details: "No workflow files were found under `.github/workflows`. AgentRail cannot verify GitHub-based CI for PRs without a workflow.",
+        category: "repo",
+        repoSlug: repo.slug,
+        problemKind: "missing_file",
+        remediation: {
+          mode: "autofix",
+          summary: "AgentRail can create a starter workflow during `agentrail provider connect github`.",
+          command: "agentrail provider connect github",
+        },
+        autofixable: true,
+        fixKind: "github_actions_workflow",
+      }));
     } else {
       checks.push(pass(
         `github_actions_files:${repo.slug}`,
@@ -159,13 +279,18 @@ async function evaluateGitHubReadiness(
       ));
       const relevantWorkflow = await hasRelevantGitHubWorkflow(repo.path, localWorkflowFiles);
       if (!relevantWorkflow) {
-        checks.push(fail(
-          `github_actions_triggers:${repo.slug}`,
-          "PR or branch CI trigger",
-          "No local workflow advertises a `pull_request` or `push` trigger. AgentRail PRs need at least one relevant CI trigger.",
-          "runtime",
-          repo.slug,
-        ));
+        checks.push(failCheck({
+          id: `github_actions_triggers:${repo.slug}`,
+          label: "PR or branch CI trigger",
+          details: "No local workflow advertises a `pull_request` or `push` trigger. AgentRail PRs need at least one relevant CI trigger.",
+          category: "runtime",
+          repoSlug: repo.slug,
+          problemKind: "missing_config",
+          remediation: {
+            mode: "manual",
+            summary: "Update a workflow in `.github/workflows` so it runs on `pull_request` or `push`.",
+          },
+        }));
       } else {
         checks.push(pass(
           `github_actions_triggers:${repo.slug}`,
@@ -181,13 +306,19 @@ async function evaluateGitHubReadiness(
       const workflows = await listRemoteGitHubWorkflows(token, repo.slug, fetchImpl);
       const active = workflows.filter((workflow) => workflow.state === "active");
       if (active.length === 0) {
-        checks.push(fail(
-          `github_actions_remote:${repo.slug}`,
-          "GitHub Actions enabled workflows",
-          "GitHub does not report any active workflows for the repository default branch.",
-          "remote",
-          repo.slug,
-        ));
+        checks.push(failCheck({
+          id: `github_actions_remote:${repo.slug}`,
+          label: "GitHub Actions enabled workflows",
+          details: "GitHub does not report any active workflows for the repository default branch.",
+          category: "remote",
+          repoSlug: repo.slug,
+          problemKind: "remote_setting",
+          remediation: {
+            mode: "manual",
+            summary: "Commit and push a workflow file to the repository default branch, then re-run `agentrail provider doctor github`.",
+            command: "agentrail provider doctor github",
+          },
+        }));
       } else {
         checks.push(pass(
           `github_actions_remote:${repo.slug}`,
@@ -219,25 +350,87 @@ async function evaluateCircleCiReadiness(
   const checks: ReadinessCheck[] = [];
   const provider = config.providers?.circleci;
   if (provider?.mode !== "real") {
-    checks.push(fail("circleci_connected", "CircleCI connected", "CircleCI is not connected yet. Run `agentrail provider connect circleci`.", "auth"));
+    checks.push(failCheck({
+      id: "circleci_connected",
+      label: "CircleCI connected",
+      details: "CircleCI is not connected yet.",
+      category: "auth",
+      problemKind: "missing_config",
+      remediation: {
+        mode: "manual",
+        summary: "Run `agentrail provider connect circleci` and paste the full CircleCI project slug for each connected repo.",
+        command: "agentrail provider connect circleci",
+      },
+    }));
     return blockedReport("circleci", checks);
   }
 
   const tokenEnv = provider.tokenEnv ?? "CIRCLECI_TOKEN";
   const token = resolveConfiguredValue(tokenEnv, env);
   if (!token) {
-    checks.push(fail("circleci_token", "CircleCI token available", `${tokenEnv} is not available in ~/.agentrail/provider.env or the current shell.`, "auth"));
+    checks.push(failCheck({
+      id: "circleci_token",
+      label: "CircleCI token available",
+      details: `${tokenEnv} is not available in ~/.agentrail/provider.env or the current shell.`,
+      category: "auth",
+      problemKind: "missing_env",
+      remediation: {
+        mode: "manual",
+        summary: `Export ${tokenEnv} in this shell or re-run CircleCI connect so AgentRail writes it to ~/.agentrail/provider.env.`,
+        command: "agentrail provider connect circleci",
+      },
+    }));
     return blockedReport("circleci", checks);
   }
   checks.push(pass("circleci_token", "CircleCI token available", `${tokenEnv} is available.`, "auth"));
 
-  const repos = configuredCircleCiRepos(config.repos);
+  if (provider.deliveryMode === "webhook") {
+    addWebhookBaseChecks({
+      checks,
+      provider: "circleci",
+      secretEnvName: provider.webhookSecretEnv ?? "CIRCLECI_WEBHOOK_SECRET",
+      env,
+      baseUrl: config.server?.baseUrl ?? "",
+      endpointPath: "/providers/circleci/webhooks",
+    });
+    if (isPublicHttpsBaseUrl(config.server?.baseUrl ?? "") && resolveConfiguredValue(provider.webhookSecretEnv ?? "CIRCLECI_WEBHOOK_SECRET", env)) {
+      checks.push(warn(
+        "circleci_webhook_remote",
+        "CircleCI webhook registration",
+        `Create a CircleCI outbound webhook that points to ${webhookEndpoint(config.server?.baseUrl ?? "", "/providers/circleci/webhooks")}. AgentRail cannot verify CircleCI webhook registration automatically yet.`,
+        "remote",
+      ));
+    }
+  }
+
+  const configured = configuredRepos(config.repos);
+  if (configured.length === 0) {
+    checks.push(failCheck({
+      id: "circleci_repos_configured",
+      label: "Configured repositories",
+      details: "No repositories are configured in AgentRail config.",
+      category: "repo",
+      problemKind: "repo_linkage",
+      remediation: {
+        mode: "manual",
+        summary: "Run `agentrail init` from the repository you want AgentRail to manage, or add the repository to AgentRail config.",
+        command: "agentrail init",
+      },
+    }));
+    return finalizeReport("circleci", checks);
+  }
+
+  const repos = configuredCircleCiRepos(configured, checks);
   if (repos.length === 0) {
-    checks.push(fail("circleci_project_slug", "CircleCI project slug", "No connected repo has a stored CircleCI project slug.", "repo"));
-    return blockedReport("circleci", checks);
+    return finalizeReport("circleci", checks);
   }
 
   for (const repo of repos) {
+    const repoLinkageOk = await addRepoLinkageChecks({ checks, repo, provider: "circleci" });
+    if (!repoLinkageOk) {
+      continue;
+    }
+
     try {
       await verifyCircleCiProject(token, repo.circleciProjectSlug!, repo.defaultBranch, fetchImpl);
       checks.push(pass(
@@ -270,6 +463,16 @@ async function evaluateCircleCiReadiness(
             "CircleCI did not return any pipeline definitions for this project. AgentRail cannot trigger CI through CircleCI until the project has a runnable pipeline definition.",
             "remote",
             repo.slug,
+            false,
+            undefined,
+            undefined,
+            {
+              problemKind: "remote_setting",
+              remediation: {
+                mode: "manual",
+                summary: "Create or enable a CircleCI pipeline definition for this project, or reconnect CircleCI with automatic trigger mode.",
+              },
+            },
           ));
         } else {
           checks.push(pass(
@@ -302,6 +505,16 @@ async function evaluateCircleCiReadiness(
           pipelineDefinitions.length > 0,
           "circleci_trigger_strategy",
           pipelineDefinitions,
+          {
+            problemKind: "missing_config",
+            remediation: {
+              mode: pipelineDefinitions.length > 0 ? "autofix" : "manual",
+              summary: pipelineDefinitions.length > 0
+                ? "AgentRail can store the selected CircleCI pipeline definition during `agentrail provider connect circleci`."
+                : "Reconnect CircleCI after a pipeline definition is available for the project.",
+              command: "agentrail provider connect circleci",
+            },
+          },
         ));
       } else if (pipelineDefinitions.length > 0 && !pipelineDefinitions.some((definition) => definition.id === repo.circleciPipelineDefinitionId)) {
         checks.push(fail(
@@ -313,6 +526,14 @@ async function evaluateCircleCiReadiness(
           true,
           "circleci_trigger_strategy",
           pipelineDefinitions,
+          {
+            problemKind: "missing_config",
+            remediation: {
+              mode: "autofix",
+              summary: "AgentRail can replace the stale pipeline definition id during `agentrail provider connect circleci`.",
+              command: "agentrail provider connect circleci",
+            },
+          },
         ));
       } else {
         checks.push(pass(
@@ -332,16 +553,22 @@ async function evaluateCircleCiReadiness(
         repo.slug,
       ));
     } else if (pipelineDefinitions.length > 0) {
-      checks.push(fail(
-        `circleci_trigger_strategy:${repo.slug}`,
-        "CircleCI trigger strategy",
-        "AgentRail has not configured how CircleCI pipelines will start for AgentRail branches.",
-        "runtime",
-        repo.slug,
-        true,
-        "circleci_trigger_strategy",
-        pipelineDefinitions,
-      ));
+      checks.push(failCheck({
+        id: `circleci_trigger_strategy:${repo.slug}`,
+        label: "CircleCI trigger strategy",
+        details: "AgentRail has not configured how CircleCI pipelines will start for AgentRail branches.",
+        category: "runtime",
+        repoSlug: repo.slug,
+        problemKind: "missing_config",
+        remediation: {
+          mode: "autofix",
+          summary: "AgentRail can store the selected CircleCI pipeline definition during `agentrail provider connect circleci`.",
+          command: "agentrail provider connect circleci",
+        },
+        autofixable: true,
+        fixKind: "circleci_trigger_strategy",
+        circleciPipelineDefinitions: pipelineDefinitions,
+      }));
     }
 
     const configPath = path.join(repo.path, ".circleci", "config.yml");
@@ -354,15 +581,21 @@ async function evaluateCircleCiReadiness(
         repo.slug,
       ));
     } else {
-      checks.push(fail(
-        `circleci_config:${repo.slug}`,
-        "Local CircleCI config",
-        "`.circleci/config.yml` is missing from the local repo checkout. If this project uses the standard same-repo config source, CircleCI pipelines will fail until that file exists.",
-        "repo",
-        repo.slug,
-        true,
-        "circleci_config",
-      ));
+      checks.push(failCheck({
+        id: `circleci_config:${repo.slug}`,
+        label: "Local CircleCI config",
+        details: "`.circleci/config.yml` is missing from the local repo checkout. If this project uses the standard same-repo config source, CircleCI pipelines will fail until that file exists.",
+        category: "repo",
+        repoSlug: repo.slug,
+        problemKind: "missing_file",
+        remediation: {
+          mode: "autofix",
+          summary: "AgentRail can create a starter CircleCI config during `agentrail provider connect circleci`.",
+          command: "agentrail provider connect circleci",
+        },
+        autofixable: true,
+        fixKind: "circleci_config",
+      }));
     }
   }
 
@@ -377,17 +610,110 @@ async function evaluateLinearReadiness(
   const checks: ReadinessCheck[] = [];
   const provider = config.providers?.linear;
   if (provider?.mode !== "real") {
-    checks.push(fail("linear_connected", "Linear connected", "Linear is not connected yet. Run `agentrail provider connect linear`.", "auth"));
+    checks.push(failCheck({
+      id: "linear_connected",
+      label: "Linear connected",
+      details: "Linear is not connected yet.",
+      category: "auth",
+      problemKind: "missing_config",
+      remediation: {
+        mode: "manual",
+        summary: "Run `agentrail provider connect linear` and choose polling or webhook delivery.",
+        command: "agentrail provider connect linear",
+      },
+    }));
     return blockedReport("linear", checks);
   }
 
   const tokenEnv = provider.tokenEnv ?? "LINEAR_API_KEY";
   const token = resolveConfiguredValue(tokenEnv, env);
   if (!token) {
-    checks.push(fail("linear_token", "Linear API key available", `${tokenEnv} is not available in ~/.agentrail/provider.env or the current shell.`, "auth"));
+    checks.push(failCheck({
+      id: "linear_token",
+      label: "Linear API key available",
+      details: `${tokenEnv} is not available in ~/.agentrail/provider.env or the current shell.`,
+      category: "auth",
+      problemKind: "missing_env",
+      remediation: {
+        mode: "manual",
+        summary: `Export ${tokenEnv} in this shell or re-run Linear connect so AgentRail writes it to ~/.agentrail/provider.env.`,
+        command: "agentrail provider connect linear",
+      },
+    }));
     return blockedReport("linear", checks);
   }
   checks.push(pass("linear_token", "Linear API key available", `${tokenEnv} is available.`, "auth"));
+
+  if (provider.deliveryMode === "webhook") {
+    addWebhookBaseChecks({
+      checks,
+      provider: "linear",
+      secretEnvName: provider.webhookSecretEnv ?? "LINEAR_WEBHOOK_SECRET",
+      env,
+      baseUrl: config.server?.baseUrl ?? "",
+      endpointPath: "/providers/linear/webhooks",
+    });
+    if (isPublicHttpsBaseUrl(config.server?.baseUrl ?? "") && resolveConfiguredValue(provider.webhookSecretEnv ?? "LINEAR_WEBHOOK_SECRET", env)) {
+      checks.push(warn(
+        "linear_webhook_remote",
+        "Linear webhook registration",
+        `Create a Linear webhook that points to ${webhookEndpoint(config.server?.baseUrl ?? "", "/providers/linear/webhooks")}. AgentRail cannot verify Linear webhook registration automatically yet.`,
+        "remote",
+      ));
+    }
+  }
+
+  const repos = configuredRepos(config.repos);
+  if (repos.length === 0) {
+    checks.push(failCheck({
+      id: "linear_repo_linkage",
+      label: "Connected code repository",
+      details: "No code repository is configured for Linear-backed coding tasks.",
+      category: "repo",
+      problemKind: "repo_linkage",
+      remediation: {
+        mode: "manual",
+        summary: "Run `agentrail init` from the repository AgentRail should change when Linear issues are assigned.",
+        command: "agentrail init",
+      },
+    }));
+  } else {
+    for (const repo of repos) {
+      await addRepoLinkageChecks({ checks, repo, provider: "linear" });
+    }
+  }
+
+  const githubProvider = config.providers?.github;
+  const githubTokenEnv = githubProvider?.tokenEnv ?? "GITHUB_TOKEN";
+  if (githubProvider?.mode !== "real") {
+    checks.push(failCheck({
+      id: "linear_github_submit_provider",
+      label: "GitHub submit path",
+      details: "Linear-backed coding tasks submit PRs through GitHub, but GitHub is not connected.",
+      category: "runtime",
+      problemKind: "missing_config",
+      remediation: {
+        mode: "manual",
+        summary: "Connect GitHub before using Linear issues for coding-agent PR work.",
+        command: "agentrail provider connect github",
+      },
+    }));
+  } else if (!resolveConfiguredValue(githubTokenEnv, env)) {
+    checks.push(failCheck({
+      id: "linear_github_submit_token",
+      label: "GitHub token for Linear submit path",
+      details: `${githubTokenEnv} is not available, so Linear-backed tasks cannot submit pull requests through GitHub.`,
+      category: "runtime",
+      problemKind: "missing_env",
+      remediation: {
+        mode: "manual",
+        summary: `Export ${githubTokenEnv} in this shell or re-run GitHub connect so AgentRail writes it to ~/.agentrail/provider.env.`,
+        command: "agentrail provider connect github",
+      },
+    }));
+  } else {
+    checks.push(pass("linear_github_submit_path", "GitHub submit path", "GitHub is connected for Linear-backed PR submission.", "runtime"));
+  }
 
   try {
     const teams = await queryLinearTeams(token, fetchImpl);
@@ -482,24 +808,292 @@ async function selectCircleCiPipelineDefinition(
   });
 }
 
-function configuredGitHubRepos(repos: SetupConfigLike["repos"]): ConnectedRepo[] {
+function configuredRepos(repos: SetupConfigLike["repos"]): ConnectedRepo[] {
   return (repos ?? []).filter((repo): repo is ConnectedRepo =>
-    typeof repo?.slug === "string"
-    && /^[^/\s]+\/[^/\s]+$/u.test(repo.slug)
+    Boolean(repo)
     && typeof repo.path === "string"
+    && typeof repo.slug === "string"
     && typeof repo.defaultBranch === "string");
 }
 
-function configuredCircleCiRepos(repos: SetupConfigLike["repos"]): Array<ConnectedRepo & { circleciProjectSlug: string }> {
-  return (repos ?? []).flatMap((repo) => {
-    if (!repo?.circleciProjectSlug || typeof repo.circleciProjectSlug !== "string" || repo.circleciProjectSlug.trim().length === 0) {
+function configuredCircleCiRepos(
+  repos: ConnectedRepo[],
+  checks: ReadinessCheck[],
+): Array<ConnectedRepo & { circleciProjectSlug: string }> {
+  return repos.flatMap((repo) => {
+    if (!repo.circleciProjectSlug || typeof repo.circleciProjectSlug !== "string" || repo.circleciProjectSlug.trim().length === 0) {
+      checks.push(failCheck({
+        id: `circleci_project_slug:${repo.slug}`,
+        label: "CircleCI project slug",
+        details: "No CircleCI project slug is stored for this repo.",
+        category: "repo",
+        repoSlug: repo.slug,
+        problemKind: "repo_linkage",
+        remediation: {
+          mode: "manual",
+          summary: "Re-run CircleCI connect and paste the full project slug from CircleCI Project Settings > Overview.",
+          command: "agentrail provider connect circleci",
+        },
+      }));
+      return [];
+    }
+    const circleciProjectSlug = repo.circleciProjectSlug.trim();
+    if (!isValidCircleCiProjectSlug(circleciProjectSlug)) {
+      checks.push(failCheck({
+        id: `circleci_project_slug_shape:${repo.slug}`,
+        label: "CircleCI project slug",
+        details: `Stored CircleCI project slug "${circleciProjectSlug}" is not a full supported slug.`,
+        category: "repo",
+        repoSlug: repo.slug,
+        problemKind: "missing_config",
+        remediation: {
+          mode: "manual",
+          summary: "Use a full slug like `circleci/<org-id>/<project-id>` or `gh/<owner>/<repo>`.",
+          command: "agentrail provider connect circleci",
+        },
+      }));
+      return [];
+    }
+    return [{ ...repo, circleciProjectSlug }];
+  });
+}
+
+async function addRepoLinkageChecks({
+  checks,
+  repo,
+  provider,
+}: {
+  checks: ReadinessCheck[];
+  repo: ConnectedRepo;
+  provider: ProviderName;
+}): Promise<boolean> {
+  let ok = true;
+  const repoSlug = repo.slug || "unknown";
+  if (!/^[^/\s]+\/[^/\s]+$/u.test(repo.slug)) {
+    ok = false;
+    checks.push(failCheck({
+      id: `${provider}_repo_slug:${repoSlug}`,
+      label: "Repository slug",
+      details: `Configured repository slug "${repo.slug}" is not in owner/repo form.`,
+      category: "repo",
+      repoSlug,
+      problemKind: "missing_config",
+      remediation: {
+        mode: "manual",
+        summary: "Update AgentRail config so the repository slug is an owner/repo value such as `oxnw/agentrail`.",
+      },
+    }));
+  }
+  if (!repo.defaultBranch || repo.defaultBranch.trim().length === 0) {
+    ok = false;
+    checks.push(failCheck({
+      id: `${provider}_repo_default_branch:${repoSlug}`,
+      label: "Repository default branch",
+      details: "Configured repository is missing a default branch.",
+      category: "repo",
+      repoSlug,
+      problemKind: "missing_config",
+      remediation: {
+        mode: "manual",
+        summary: "Update AgentRail config with the repository default branch, usually `main`.",
+      },
+    }));
+  }
+  if (!repo.path || !(await fileExists(repo.path))) {
+    ok = false;
+    checks.push(failCheck({
+      id: `${provider}_repo_path:${repoSlug}`,
+      label: "Local repository checkout",
+      details: `Configured repository path ${repo.path || "(empty)"} does not exist locally.`,
+      category: "repo",
+      repoSlug,
+      problemKind: "repo_linkage",
+      remediation: {
+        mode: "manual",
+        summary: "Update AgentRail config so this repo points at the local checkout AgentRail should run agents in.",
+      },
+    }));
+  }
+  return ok;
+}
+
+function addWebhookBaseChecks({
+  checks,
+  provider,
+  secretEnvName,
+  env,
+  baseUrl,
+  endpointPath,
+}: {
+  checks: ReadinessCheck[];
+  provider: ProviderName;
+  secretEnvName: string;
+  env: Record<string, string>;
+  baseUrl: string;
+  endpointPath: string;
+}): boolean {
+  let ok = true;
+  const label = providerLabel(provider);
+  if (!resolveConfiguredValue(secretEnvName, env)) {
+    ok = false;
+    checks.push(failCheck({
+      id: `${provider}_webhook_secret`,
+      label: `${label} webhook secret`,
+      details: `${secretEnvName} is not available in ~/.agentrail/provider.env or the current shell.`,
+      category: "auth",
+      problemKind: "missing_env",
+      remediation: {
+        mode: "manual",
+        summary: `Export ${secretEnvName} in this shell or re-run ${label} connect in webhook mode.`,
+        command: `agentrail provider connect ${provider} --delivery-mode webhook`,
+      },
+    }));
+  }
+  if (!isPublicHttpsBaseUrl(baseUrl)) {
+    ok = false;
+    checks.push(failCheck({
+      id: `${provider}_webhook_public_url`,
+      label: `${label} webhook public URL`,
+      details: `Webhook delivery requires a public HTTPS AgentRail base URL. Current base URL is ${baseUrl || "(empty)"}.`,
+      category: "remote",
+      problemKind: "remote_setting",
+      remediation: {
+        mode: "manual",
+        summary: `Expose AgentRail at a public HTTPS URL and set the server base URL before using webhook mode. The provider should call ${webhookEndpoint(baseUrl || "https://<public-agentrail-url>", endpointPath)}.`,
+      },
+    }));
+  }
+  return ok;
+}
+
+async function addGitHubWebhookRemoteCheck({
+  checks,
+  token,
+  repoSlug,
+  metadata,
+  expectedUrl,
+  fetchImpl,
+}: {
+  checks: ReadinessCheck[];
+  token: string;
+  repoSlug: string;
+  metadata: GitHubWebhookMetadata;
+  expectedUrl: string;
+  fetchImpl: typeof globalThis.fetch;
+}): Promise<void> {
+  try {
+    const hooks = await listGitHubWebhooks({ token, repoSlug, fetch: fetchImpl });
+    const hook = hooks.find((candidate) => candidate.id === metadata.hookId);
+    if (!hook || hook.config?.url !== expectedUrl) {
+      checks.push(failCheck({
+        id: `github_webhook_remote:${repoSlug}`,
+        label: "GitHub webhook registration",
+        details: `GitHub does not have hook ${metadata.hookId} pointing at ${expectedUrl}.`,
+        category: "remote",
+        repoSlug,
+        problemKind: "remote_setting",
+        remediation: {
+          mode: "manual",
+          summary: "Re-run GitHub connect in webhook mode so AgentRail registers or updates the repository webhook.",
+          command: "agentrail provider connect github --delivery-mode webhook",
+        },
+      }));
+      return;
+    }
+    if (hook.active === false) {
+      checks.push(failCheck({
+        id: `github_webhook_active:${repoSlug}`,
+        label: "GitHub webhook active",
+        details: `GitHub hook ${metadata.hookId} is disabled.`,
+        category: "remote",
+        repoSlug,
+        problemKind: "remote_setting",
+        remediation: {
+          mode: "manual",
+          summary: "Re-run GitHub connect in webhook mode so AgentRail re-enables the repository webhook.",
+          command: "agentrail provider connect github --delivery-mode webhook",
+        },
+      }));
+      return;
+    }
+    const missingEvents = GITHUB_WEBHOOK_EVENTS.filter((event) => !(hook.events ?? []).includes(event));
+    if (missingEvents.length > 0) {
+      checks.push(failCheck({
+        id: `github_webhook_events:${repoSlug}`,
+        label: "GitHub webhook events",
+        details: `GitHub hook ${metadata.hookId} is missing events: ${missingEvents.join(", ")}.`,
+        category: "remote",
+        repoSlug,
+        problemKind: "remote_setting",
+        remediation: {
+          mode: "manual",
+          summary: "Re-run GitHub connect in webhook mode so AgentRail updates the repository webhook events.",
+          command: "agentrail provider connect github --delivery-mode webhook",
+        },
+      }));
+      return;
+    }
+    checks.push(pass(`github_webhook_remote:${repoSlug}`, "GitHub webhook registration", `GitHub hook ${metadata.hookId} is active and points at ${expectedUrl}.`, "remote", repoSlug));
+  } catch (error) {
+    checks.push(failCheck({
+      id: `github_webhook_remote:${repoSlug}`,
+      label: "GitHub webhook registration",
+      details: errorMessage(error),
+      category: "remote",
+      repoSlug,
+      problemKind: "remote_setting",
+      remediation: {
+        mode: "manual",
+        summary: "Re-run GitHub connect in webhook mode after fixing repository webhook permissions.",
+        command: "agentrail provider connect github --delivery-mode webhook",
+      },
+    }));
+  }
+}
+
+function normalizeGitHubWebhookMetadata(value: unknown): GitHubWebhookMetadata[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item): GitHubWebhookMetadata[] => {
+    if (!item || typeof item !== "object") return [];
+    const candidate = item as Partial<GitHubWebhookMetadata>;
+    if (
+      typeof candidate.repoSlug !== "string" ||
+      !/^[^/\s]+\/[^/\s]+$/u.test(candidate.repoSlug) ||
+      !Number.isInteger(candidate.hookId) ||
+      typeof candidate.url !== "string"
+    ) {
       return [];
     }
     return [{
-      ...repo,
-      circleciProjectSlug: repo.circleciProjectSlug.trim(),
+      repoSlug: candidate.repoSlug,
+      hookId: candidate.hookId,
+      url: candidate.url,
+      events: Array.isArray(candidate.events) ? candidate.events.filter((event): event is string => typeof event === "string") : [],
+      active: candidate.active !== false,
     }];
   });
+}
+
+function isValidCircleCiProjectSlug(value: string): boolean {
+  const parts = value.trim().split("/");
+  return parts.length === 3
+    && (parts[0] === "circleci" || parts[0] === "gh")
+    && parts.every((part) => part.trim().length > 0 && !/\s/u.test(part));
+}
+
+function isPublicHttpsBaseUrl(value: string): boolean {
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "https:") return false;
+    const hostname = parsed.hostname.toLowerCase();
+    return !["localhost", "127.0.0.1", "::1"].includes(hostname);
+  } catch {
+    return false;
+  }
+}
+
+function webhookEndpoint(baseUrl: string, endpointPath: string): string {
+  return `${baseUrl.replace(/\/+$/u, "")}${endpointPath}`;
 }
 
 async function listGitHubWorkflowFiles(repoPath: string): Promise<string[]> {
@@ -743,7 +1337,14 @@ async function queryLinearTeams(token: string, fetchImpl: typeof globalThis.fetc
     }),
   });
   const text = await response.text().catch(() => "");
-  const body = text ? JSON.parse(text) as { data?: { teams?: { nodes?: Array<{ key?: string; name?: string }> } }; errors?: Array<{ message?: string }> } : {};
+  let body: { data?: { teams?: { nodes?: Array<{ key?: string; name?: string }> } }; errors?: Array<{ message?: string }> } = {};
+  if (text) {
+    try {
+      body = JSON.parse(text) as typeof body;
+    } catch {
+      body = {};
+    }
+  }
   if (!response.ok || Array.isArray(body.errors)) {
     const message = Array.isArray(body.errors) && body.errors.length > 0
       ? body.errors.map((error) => error?.message).filter(Boolean).join("; ")
@@ -812,6 +1413,21 @@ function warn(id: string, label: string, details: string, category: ReadinessChe
   return { id, label, details, category, repoSlug, status: "warn" };
 }
 
+function failCheck(input: {
+  id: string;
+  label: string;
+  details: string;
+  category: ReadinessCheck["category"];
+  repoSlug?: string;
+  problemKind: ReadinessProblemKind;
+  remediation: ReadinessRemediation;
+  autofixable?: boolean;
+  fixKind?: ReadinessCheck["fixKind"];
+  circleciPipelineDefinitions?: CircleCiPipelineDefinition[];
+}): ReadinessCheck {
+  return { ...input, status: "fail" };
+}
+
 function fail(
   id: string,
   label: string,
@@ -821,10 +1437,40 @@ function fail(
   autofixable = false,
   fixKind?: ReadinessCheck["fixKind"],
   circleciPipelineDefinitions?: CircleCiPipelineDefinition[],
+  options: {
+    problemKind?: ReadinessProblemKind;
+    remediation?: ReadinessRemediation;
+  } = {},
 ): ReadinessCheck {
-  return { id, label, details, category, repoSlug, status: "fail", autofixable, fixKind, circleciPipelineDefinitions };
+  return {
+    id,
+    label,
+    details,
+    category,
+    repoSlug,
+    status: "fail",
+    problemKind: options.problemKind ?? defaultProblemKindForCategory(category),
+    remediation: options.remediation ?? defaultRemediation(details),
+    autofixable,
+    fixKind,
+    circleciPipelineDefinitions,
+  };
 }
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function defaultProblemKindForCategory(category: ReadinessCheck["category"]): ReadinessProblemKind {
+  if (category === "auth") return "missing_env";
+  if (category === "repo") return "repo_linkage";
+  if (category === "remote") return "remote_setting";
+  return "missing_config";
+}
+
+function defaultRemediation(details: string): ReadinessRemediation {
+  return {
+    mode: "manual",
+    summary: details,
+  };
 }

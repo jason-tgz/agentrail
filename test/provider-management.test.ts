@@ -108,6 +108,16 @@ test("provider connect github in webhook mode registers repo hooks before writin
     {
       ok: true,
       status: 200,
+      json: [{
+        id: 9001,
+        active: true,
+        events: ["issues", "workflow_run", "pull_request_review"],
+        config: { url: "https://agentrail.example.com/providers/github/webhooks" },
+      }],
+    },
+    {
+      ok: true,
+      status: 200,
       json: { workflows: [{ id: 1, state: "active", path: ".github/workflows/ci.yml" }] },
     },
   ]);
@@ -125,7 +135,7 @@ test("provider connect github in webhook mode registers repo hooks before writin
 
   assert.equal(exitCode, 0, stderr.toString());
   assert.match(stdout.toString(), /^\u2713 Connected GitHub using GITHUB_TOKEN in webhook mode\.\n$/);
-  assert.equal(fetch.calls.length, 6);
+  assert.equal(fetch.calls.length, 7);
   assert.equal(fetch.calls[0]?.url, "https://api.github.com/user");
   assert.equal(fetch.calls[1]?.url, "https://api.github.com/repos/oxnw/agentrail/hooks?per_page=100");
   assert.equal(fetch.calls[1]?.method, "GET");
@@ -509,6 +519,7 @@ test("provider test circleci validates the configured project slug", async (t) =
     deliveryMode: "polling",
   };
   config.repos[0].circleciProjectSlug = "circleci/PquHykoWvRFZ8YUqRFv8Ae/NMPTTkVpcJUhKtTusWTrj1";
+  config.repos[0].circleciTriggerMode = "auto";
   await writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
 
   const fetch = createFetchStub([
@@ -530,7 +541,7 @@ test("provider test circleci validates the configured project slug", async (t) =
   });
 
   assert.equal(exitCode, 0, stderr.toString());
-  assert.match(stdout.toString(), /CircleCI connection test passed/i);
+  assert.match(stdout.toString(), /CircleCI: ready/i);
   assert.equal(fetch.calls.length, 1);
   assert.equal(fetch.calls[0]?.url, "https://circleci.com/api/v2/project/circleci/PquHykoWvRFZ8YUqRFv8Ae/NMPTTkVpcJUhKtTusWTrj1/pipeline?branch=main");
   assert.equal(fetch.calls[0]?.headers["Circle-Token"], "circleci_test_token");
@@ -571,6 +582,8 @@ test("provider doctor github reports missing workflow readiness", async (t) => {
   assert.equal(stderr.toString(), "");
   assert.match(stdout.toString(), /GitHub readiness: blocked/u);
   assert.match(stdout.toString(), /No workflow files were found under `.github\/workflows`/u);
+  assert.match(stdout.toString(), /Type: missing_file/u);
+  assert.match(stdout.toString(), /Fix: AgentRail can create a starter workflow during `agentrail provider connect github`/u);
 });
 
 test("provider connect github creates a starter workflow for a Node repo when readiness needs it", async (t) => {
@@ -681,7 +694,18 @@ test("provider connect circleci creates a starter config for a Node repo when re
 });
 
 test("provider connect linear validates the API key, writes provider.env, and updates config", async (t) => {
-  const { repoRoot, homePath } = await setupProviderTest(t);
+  const { repoRoot, homePath } = await setupProviderTest(t, {
+    GITHUB_TOKEN: "ghp_test_provider_token",
+  });
+  const configPath = path.join(homePath, "config.json");
+  const config = JSON.parse(await readFile(configPath, "utf8"));
+  config.providers.github = {
+    mode: "real",
+    tokenEnv: "GITHUB_TOKEN",
+    deliveryMode: "polling",
+    importMode: "from_now",
+  };
+  await writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
   const fetch = createFetchStub([
     {
       ok: true,
@@ -751,6 +775,53 @@ test("provider connect linear validates the API key, writes provider.env, and up
   assert.equal(nextConfig.providers.linear.tokenEnv, "LINEAR_API_KEY");
   assert.equal(nextConfig.providers.linear.deliveryMode, "polling");
   assert.equal(nextConfig.providers.linear.pollIntervalMs, 300000);
+});
+
+test("provider connect linear blocks with GitHub submit-path guidance when GitHub is not connected", async (t) => {
+  const { repoRoot, homePath } = await setupProviderTest(t, {
+    LINEAR_API_KEY: "lin_api_key_test",
+  });
+  const fetch = createFetchStub([
+    {
+      ok: true,
+      status: 200,
+      json: {
+        data: {
+          viewer: { id: "lin_user_1", name: "Maya Reviewer" },
+        },
+      },
+    },
+    {
+      ok: true,
+      status: 200,
+      json: {
+        data: {
+          viewer: { id: "lin_user_1", name: "Maya Reviewer" },
+          teams: { nodes: [{ id: "team_1", key: "ENG", name: "Engineering" }] },
+        },
+      },
+    },
+  ]);
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+
+  const exitCode = await runCli(["provider", "connect", "linear"], {
+    cwd: repoRoot,
+    stdinIsTTY: false,
+    stdoutIsTTY: false,
+    stdout,
+    stderr,
+    providerFetch: fetch as any,
+  });
+
+  assert.equal(exitCode, 1);
+  assert.equal(stdout.toString(), "");
+  assert.match(stderr.toString(), /GitHub submit path/u);
+  assert.match(stderr.toString(), /Connect GitHub before using Linear issues for coding-agent PR work/u);
+  assert.match(stderr.toString(), /Command: agentrail provider connect github/u);
+
+  const providerEnv = await readFile(path.join(homePath, "provider.env"), "utf8");
+  assert.match(providerEnv, /LINEAR_API_KEY="lin_api_key_test"/);
 });
 
 test("provider connect github fails when GitHub rejects the token", async (t) => {
@@ -860,7 +931,10 @@ test("provider test github in webhook mode fails when no registered hook metadat
 
   const stdout = createMemoryWriter();
   const stderr = createMemoryWriter();
-  const fetch = createFetchStub([]);
+  const fetch = createFetchStub([
+    { ok: true, status: 200, json: { login: "octocat" } },
+    { ok: true, status: 200, json: { full_name: "oxnw/agentrail" } },
+  ]);
   const exitCode = await runCli(["provider", "test", "github"], {
     cwd: repoRoot,
     stdinIsTTY: false,
@@ -872,8 +946,53 @@ test("provider test github in webhook mode fails when no registered hook metadat
 
   assert.equal(exitCode, 1);
   assert.equal(stdout.toString(), "");
-  assert.match(stderr.toString(), /GitHub webhook mode is configured, but no registered GitHub webhook metadata exists/);
-  assert.equal(fetch.calls.length, 0);
+  assert.match(stderr.toString(), /No registered GitHub webhook metadata is stored/u);
+  assert.equal(fetch.calls.length, 2);
+});
+
+test("provider doctor github in webhook mode requires a public HTTPS base URL", async (t) => {
+  const { repoRoot, homePath } = await setupProviderTest(t, {
+    GITHUB_TOKEN: "ghp_test_provider_token",
+    GITHUB_WEBHOOK_SECRET: "github_webhook_secret",
+  });
+  const configPath = path.join(homePath, "config.json");
+  const config = JSON.parse(await readFile(configPath, "utf8"));
+  config.providers.github = {
+    mode: "real",
+    tokenEnv: "GITHUB_TOKEN",
+    deliveryMode: "webhook",
+    webhookSecretEnv: "GITHUB_WEBHOOK_SECRET",
+    registeredWebhooks: [{
+      repoSlug: "oxnw/agentrail",
+      hookId: 42,
+      url: "http://127.0.0.1:3000/providers/github/webhooks",
+      events: ["issues", "workflow_run", "pull_request_review"],
+      active: true,
+    }],
+  };
+  await writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
+
+  const fetch = createFetchStub([
+    { ok: true, status: 200, json: { login: "octocat" } },
+    { ok: true, status: 200, json: { full_name: "oxnw/agentrail" } },
+    { ok: true, status: 200, json: { workflows: [{ id: 1, state: "active", path: ".github/workflows/ci.yml" }] } },
+  ]);
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+
+  const exitCode = await runCli(["provider", "doctor", "github"], {
+    cwd: repoRoot,
+    stdinIsTTY: false,
+    stdoutIsTTY: false,
+    stdout,
+    stderr,
+    providerFetch: fetch as any,
+  });
+
+  assert.equal(exitCode, 1);
+  assert.equal(stderr.toString(), "");
+  assert.match(stdout.toString(), /Webhook delivery requires a public HTTPS AgentRail base URL/u);
+  assert.match(stdout.toString(), /Type: remote_setting/u);
 });
 
 test("provider list shows registered GitHub webhook status and events", async (t) => {
@@ -956,6 +1075,11 @@ test("provider test github in webhook mode verifies stored hook status and event
         config: { url: "https://agentrail.example.com/providers/github/webhooks" },
       }],
     },
+    {
+      ok: true,
+      status: 200,
+      json: { workflows: [{ id: 1, state: "active", path: ".github/workflows/ci.yml" }] },
+    },
   ]);
   const stdout = createMemoryWriter();
   const stderr = createMemoryWriter();
@@ -969,8 +1093,8 @@ test("provider test github in webhook mode verifies stored hook status and event
   });
 
   assert.equal(exitCode, 0, stderr.toString());
-  assert.match(stdout.toString(), /GitHub connection test passed/u);
-  assert.equal(fetch.calls.length, 3);
+  assert.match(stdout.toString(), /GitHub: ready/u);
+  assert.equal(fetch.calls.length, 4);
   assert.equal(fetch.calls[2]?.url, "https://api.github.com/repos/oxnw/agentrail/hooks?per_page=100");
 });
 
@@ -989,6 +1113,19 @@ test("provider test github in webhook mode requires stored hooks for every confi
       defaultBranch: "main",
     },
   ];
+  await mkdir(path.join(repoRoot, "benchmark", ".github", "workflows"), { recursive: true });
+  await writeFile(path.join(repoRoot, "benchmark", ".github", "workflows", "ci.yml"), [
+    "name: CI",
+    "on:",
+    "  pull_request:",
+    "  push:",
+    "jobs:",
+    "  test:",
+    "    runs-on: ubuntu-latest",
+    "    steps:",
+    "      - run: echo ok",
+    "",
+  ].join("\n"), "utf8");
   config.providers.github = {
     mode: "real",
     tokenEnv: "GITHUB_TOKEN",
@@ -1018,17 +1155,27 @@ test("provider test github in webhook mode requires stored hooks for every confi
     {
       ok: true,
       status: 200,
-      json: { full_name: "oxnw/agentrail-benchmark" },
-    },
-    {
-      ok: true,
-      status: 200,
       json: [{
         id: 42,
         active: true,
         events: ["issues", "workflow_run", "pull_request_review"],
         config: { url: "https://agentrail.example.com/providers/github/webhooks" },
       }],
+    },
+    {
+      ok: true,
+      status: 200,
+      json: { workflows: [{ id: 1, state: "active", path: ".github/workflows/ci.yml" }] },
+    },
+    {
+      ok: true,
+      status: 200,
+      json: { full_name: "oxnw/agentrail-benchmark" },
+    },
+    {
+      ok: true,
+      status: 200,
+      json: { workflows: [{ id: 2, state: "active", path: ".github/workflows/ci.yml" }] },
     },
   ]);
   const stdout = createMemoryWriter();
@@ -1044,7 +1191,7 @@ test("provider test github in webhook mode requires stored hooks for every confi
 
   assert.equal(exitCode, 1);
   assert.equal(stdout.toString(), "");
-  assert.match(stderr.toString(), /missing registered GitHub webhook metadata for configured repositories: oxnw\/agentrail-benchmark/u);
+  assert.match(stderr.toString(), /GitHub webhook registration \(oxnw\/agentrail-benchmark\): No registered GitHub webhook metadata is stored/u);
 });
 
 test("provider test github in webhook mode rejects stored hooks missing events", async (t) => {
@@ -1089,6 +1236,11 @@ test("provider test github in webhook mode rejects stored hooks missing events",
         events: ["issues"],
         config: { url: "https://agentrail.example.com/providers/github/webhooks" },
       }],
+    },
+    {
+      ok: true,
+      status: 200,
+      json: { workflows: [{ id: 1, state: "active", path: ".github/workflows/ci.yml" }] },
     },
   ]);
   const stdout = createMemoryWriter();
@@ -1156,6 +1308,11 @@ test("provider test github validates token and configured repo access", async (t
       status: 200,
       json: { full_name: "oxnw/agentrail" },
     },
+    {
+      ok: true,
+      status: 200,
+      json: { workflows: [{ id: 1, state: "active", path: ".github/workflows/ci.yml" }] },
+    },
   ]);
   const stdout = createMemoryWriter();
   const stderr = createMemoryWriter();
@@ -1170,8 +1327,8 @@ test("provider test github validates token and configured repo access", async (t
   });
 
   assert.equal(exitCode, 0, stderr.toString());
-  assert.match(stdout.toString(), /GitHub connection test passed/);
-  assert.equal(testFetch.calls.length, 2);
+  assert.match(stdout.toString(), /GitHub: ready/);
+  assert.equal(testFetch.calls.length, 3);
   assert.equal(testFetch.calls[0]?.url, "https://api.github.com/user");
   assert.equal(testFetch.calls[1]?.url, "https://api.github.com/repos/oxnw/agentrail");
   assert.equal(testFetch.calls[0]?.headers.authorization, "Bearer ghp_test_provider_token");
@@ -1227,6 +1384,11 @@ test("provider test github prefers provider.env over stale runtime env", async (
       status: 200,
       json: { full_name: "oxnw/agentrail" },
     },
+    {
+      ok: true,
+      status: 200,
+      json: { workflows: [{ id: 1, state: "active", path: ".github/workflows/ci.yml" }] },
+    },
   ]);
   const stdout = createMemoryWriter();
   const stderr = createMemoryWriter();
@@ -1241,7 +1403,7 @@ test("provider test github prefers provider.env over stale runtime env", async (
   });
 
   assert.equal(exitCode, 0, stderr.toString());
-  assert.match(stdout.toString(), /GitHub connection test passed/);
+  assert.match(stdout.toString(), /GitHub: ready/);
   assert.equal(testFetch.calls[0]?.headers.authorization, "Bearer ghp_good_provider_token");
 });
 
@@ -1309,7 +1471,7 @@ test("provider test github fails when token cannot access configured repo", asyn
 
   assert.equal(exitCode, 1);
   assert.equal(stdout.toString(), "");
-  assert.match(stderr.toString(), /token cannot access oxnw\/agentrail/);
+  assert.match(stderr.toString(), /GitHub repo oxnw\/agentrail is not accessible to this token/);
 });
 
 test("provider test linear fails clearly when not connected", async (t) => {
@@ -1327,6 +1489,50 @@ test("provider test linear fails clearly when not connected", async (t) => {
 
   assert.equal(exitCode, 1, stderr.toString());
   assert.match(stderr.toString(), /Linear is not connected yet/);
+});
+
+test("provider test linear validates the API key with Linear", async (t) => {
+  const { repoRoot, homePath } = await setupProviderTest(t, {
+    LINEAR_API_KEY: "lin_bad_key",
+    GITHUB_TOKEN: "ghp_test_provider_token",
+  });
+  const configPath = path.join(homePath, "config.json");
+  const config = JSON.parse(await readFile(configPath, "utf8"));
+  config.providers.github = {
+    mode: "real",
+    tokenEnv: "GITHUB_TOKEN",
+    deliveryMode: "polling",
+    importMode: "from_now",
+  };
+  config.providers.linear = {
+    mode: "real",
+    tokenEnv: "LINEAR_API_KEY",
+    deliveryMode: "polling",
+  };
+  await writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
+
+  const fetch = createFetchStub([
+    {
+      ok: false,
+      status: 401,
+      text: "Unauthorized",
+    },
+  ]);
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+
+  const exitCode = await runCli(["provider", "test", "linear"], {
+    cwd: repoRoot,
+    stdinIsTTY: false,
+    stdoutIsTTY: false,
+    stdout,
+    stderr,
+    providerFetch: fetch as any,
+  });
+
+  assert.equal(exitCode, 1);
+  assert.equal(stdout.toString(), "");
+  assert.match(stderr.toString(), /Linear rejected the configured API key/u);
 });
 
 async function setupProviderTest(

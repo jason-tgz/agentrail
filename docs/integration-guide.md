@@ -493,6 +493,13 @@ Provider behavior:
   `ciProvider: "circleci"`.
 - `CIRCLECI_WEBHOOK_SECRET` verifies inbound CircleCI webhook requests at
   `POST /providers/circleci/webhooks`.
+- `agentrail provider connect <provider>` validates credentials, runs readiness,
+  applies safe local setup fixes, and reports classified blockers such as
+  missing files, missing env vars, missing config, remote settings, or repo
+  linkage gaps.
+- `agentrail provider test <provider>` and `agentrail provider doctor
+  <provider>` use the same readiness engine; test is not a lightweight token
+  probe.
 - If no live adapter matches a task, the route returns `404`; server mode never
   falls back to the deterministic demo task store.
 

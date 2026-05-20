@@ -135,6 +135,11 @@ agentrail provider connect linear
 
 Provider setup stores secrets locally and masks prompt input. Environment
 variables are still supported for CI/non-interactive automation.
+Each `provider connect` command ends with readiness checks, applies safe local
+fixes when it can, and prints exact next steps for anything only the provider
+account or repo owner can change. `provider test <provider>` runs the same
+readiness check as `provider doctor <provider>`, so a passing test means the
+provider is ready for AgentRail's lifecycle, not merely that a token exists.
 
 CircleCI setup verifies project access, checks the repo config file, and
 configures how AgentRail will obtain pipelines for AgentRail branches. If
