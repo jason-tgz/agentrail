@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.5 - 2026-05-20
+
+### Changed
+
+- Expanded provider readiness checks for GitHub, CircleCI, and Linear so setup reports missing files, missing config, missing env vars, remote provider settings, and repo linkage gaps with clear remediation.
+- `agentrail provider test <provider>` now uses the same readiness engine as `agentrail provider doctor <provider>`, so token checks cannot pass while end-to-end provider setup is still blocked.
+- Updated setup docs to clarify that `provider connect` is the setup/autofix path and that `provider test` verifies AgentRail lifecycle readiness, not only credentials.
+
+### Fixed
+
+- Improved Linear readiness validation so invalid API keys are rejected by a real Linear API check and non-JSON Linear error bodies produce actionable setup output.
+- Tightened GitHub webhook readiness checks so configured repos must have matching active remote webhooks with the required AgentRail events.
+
 ## 0.1.4 - 2026-05-19
 
 ### Breaking
