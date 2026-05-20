@@ -144,6 +144,8 @@ agent, routing, and provider state.
 
 - [Developer guide](./docs/developer.md): local development, architecture, API
   contracts, SDK examples, and manual HTTP flows.
+- [SDK guide](./docs/sdk.md): how to use the TypeScript and Python clients
+  against a local or hosted AgentRail API.
 - [Five-minute quick start](./docs/quick-start.md): expanded onboarding notes
   and manual reference commands.
 - [Integration guide for Claude Code, Codex, and Cursor](./docs/integration-guide.md).

@@ -183,5 +183,6 @@ The shared runner guidance lives in [agent recipes](./agent-recipes.md).
 ## Advanced Manual Lifecycle Calls
 
 Manual HTTP and API-key examples are developer reference material, not the
-recommended onboarding path. See [developer guide](./developer.md#manual-http-reference)
-for raw `curl` calls, SDK snippets, and lower-level API details.
+recommended onboarding path. See the [SDK guide](./sdk.md) for TypeScript and
+Python client usage, and the [developer guide](./developer.md#manual-http-reference)
+for raw `curl` calls and lower-level API details.

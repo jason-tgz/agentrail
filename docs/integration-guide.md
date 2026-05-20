@@ -239,6 +239,12 @@ The agent still edits files in the target repository. AgentRail owns:
 Use this when you are writing an agent harness, MCP server, workflow runner, or
 internal service that calls AgentRail directly.
 
+The SDKs are client libraries for a running AgentRail API. They do not start the
+local server, connect providers, create local config, or wake managed local
+agents. Follow the CLI setup above first, then use the SDK from your external
+harness. The dedicated [SDK guide](./sdk.md) has complete TypeScript and Python
+examples.
+
 Install the TypeScript SDK in that application:
 
 ```bash

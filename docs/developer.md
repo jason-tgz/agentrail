@@ -221,6 +221,9 @@ curl -s "http://127.0.0.1:3000/tasks/tsk_example/review-feedback" \
 
 ## SDK Examples
 
+For complete TypeScript and Python client setup, lifecycle examples, webhooks,
+SSE, scopes, idempotency, and troubleshooting, see the [SDK guide](./sdk.md).
+
 TypeScript:
 
 ```ts
