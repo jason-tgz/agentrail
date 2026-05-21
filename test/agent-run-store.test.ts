@@ -349,6 +349,32 @@ test("AgentRunStore trims report summaries and can clear reported handoff", () =
   assert.deepEqual(cleared?.userAction, withHandoff?.userAction);
 });
 
+test("AgentRunStore clears older completion handoff when a later blocked report has no handoff", () => {
+  const store = new AgentRunStore({
+    now: () => new Date("2026-05-09T10:09:00.000Z"),
+  });
+  store.createRun(makeRun("run_late_blocked", "running"));
+
+  const completed = store.reportRun("run_late_blocked", {
+    status: "completed",
+    summary: "Implementation ready.",
+    handoff: { version: 1, status: "completed", summary: "Implementation ready." },
+  });
+  assert.equal(completed?.reportedHandoff?.status, "completed");
+
+  const blocked = store.reportRun("run_late_blocked", {
+    status: "blocked",
+    summary: "Missing GitHub token.",
+    reason: "missing_github_token",
+    actionRequired: "Reconnect GitHub.",
+    resumeInstructions: "Retry after reconnecting GitHub.",
+  });
+
+  assert.equal(blocked?.status, "awaiting_user");
+  assert.equal(blocked?.reportedHandoff, null);
+  assert.equal(blocked?.userAction?.reason, "missing_github_token");
+});
+
 test("AgentRunStore requires structured user-needed fields for blocked reports", () => {
   const store = new AgentRunStore();
   store.createRun(makeRun("run_blocked_validation", "running"));

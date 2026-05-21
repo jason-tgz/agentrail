@@ -18,6 +18,10 @@ export interface TaskResolveBlockerFlags {
   json?: boolean;
 }
 
+export interface TaskResumeFlags extends TaskResolveBlockerFlags {
+  summary?: string;
+}
+
 export interface RunTaskResolveBlockerOptions {
   cwd: string;
   stdout: Writer;
@@ -158,6 +162,79 @@ export async function runTaskResolveBlocker(
     ].join("\n"),
   );
   return 0;
+}
+
+export function parseTaskResumeArgs(argv: string[]): TaskResumeFlags {
+  const flags: TaskResumeFlags = {};
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    switch (arg) {
+      case "--help":
+        flags.help = true;
+        break;
+      case "--summary":
+        flags.summary = nextValue(argv, ++index, arg);
+        break;
+      case "--resolution-summary":
+        flags.resolutionSummary = nextValue(argv, ++index, arg);
+        break;
+      case "--base-url":
+        flags.baseUrl = nextValue(argv, ++index, arg);
+        break;
+      case "--setup-api-key":
+        flags.setupApiKey = nextValue(argv, ++index, arg);
+        break;
+      case "--config":
+        flags.configPath = nextValue(argv, ++index, arg);
+        break;
+      case "--json":
+        flags.json = true;
+        break;
+      default:
+        if (!arg.startsWith("--") && !flags.taskId) {
+          flags.taskId = arg;
+          break;
+        }
+        throw new Error(`Unknown flag "${arg}".`);
+    }
+  }
+
+  return flags;
+}
+
+export async function runTaskResume(
+  argv: string[],
+  options: RunTaskResolveBlockerOptions,
+): Promise<number> {
+  const flags = parseTaskResumeArgs(argv);
+  if (flags.help) {
+    options.stdout.write(
+      [
+        "Usage:",
+        "  agentrail task resume <tsk_...> [--summary <text>] [--base-url <url>] [--setup-api-key <key>] [--config <path>] [--json]",
+        "",
+      ].join("\n"),
+    );
+    return 0;
+  }
+  if (!flags.taskId) {
+    options.stderr.write("agentrail task resume requires <task-id>.\n");
+    return 1;
+  }
+
+  const resolutionSummary = flags.resolutionSummary ?? flags.summary ?? "User action completed";
+  const resolveArgs = [
+    "--task-id",
+    flags.taskId,
+    "--resolution-summary",
+    resolutionSummary,
+    ...(flags.baseUrl ? ["--base-url", flags.baseUrl] : []),
+    ...(flags.setupApiKey ? ["--setup-api-key", flags.setupApiKey] : []),
+    ...(flags.configPath ? ["--config", flags.configPath] : []),
+    ...(flags.json ? ["--json"] : []),
+  ];
+  return await runTaskResolveBlocker(resolveArgs, options);
 }
 
 async function readOperatorKey(homePath: string): Promise<string | null> {

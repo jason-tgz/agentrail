@@ -15,7 +15,8 @@ Managed runner environment:
 
 - `AGENTRAIL_RUN_REPORT_PATH` points to the local report file consumed by
   AgentRail after the child process exits.
-- `AGENTRAIL_HANDOFF_PATH` points to the structured handoff file.
+- `AGENTRAIL_RESULT_PATH` points to the structured result file.
+- `AGENTRAIL_HANDOFF_PATH` is still provided as a legacy alias.
 - `AGENTRAIL_RUN_CONTEXT_PATH` points to the current run context snapshot.
 - `AGENTRAIL_TASK_ID` and `AGENTRAIL_TASK_IDENTIFIER` identify the assigned
   work already selected by AgentRail.
@@ -29,11 +30,12 @@ Operating rules:
   operator endpoints from the child LLM.
 - Work only inside the provided git worktree.
 - Run the smallest relevant validation before reporting completion.
-- Commit locally when code changed.
+- Leave worktree changes in place for AgentRail to commit and publish.
+- Write a structured result file before exiting.
 - Report progress, completion, or blockers with `agentrail agent report`.
-- Use `target: "agentrail"` when AgentRail should publish and continue the
-  lifecycle.
-- Use `target: "user"` when user intervention is required.
+- Use `status: "completed"` when AgentRail should consume the result and
+  continue the lifecycle.
+- Use `status: "blocked"` when user intervention is required.
 
 To inspect the current assignment:
 
@@ -54,12 +56,12 @@ agentrail agent run --agent-id agt_runner --once
 ```
 
 The prompt passed by AgentRail already contains the assigned task. Claude should
-edit code, run focused validation, write the handoff file, and report. If it
+edit code, run focused validation, write the result file, and report. If it
 needs to re-read the current assignment, it may use `agentrail run current` or
 `agentrail run actions`.
 
 ```text
-agentrail agent report --status completed --summary "short completion summary" --handoff-file "$AGENTRAIL_HANDOFF_PATH"
+agentrail agent report --status completed --result-file "$AGENTRAIL_RESULT_PATH"
 ```
 
 ## Codex
@@ -93,8 +95,9 @@ This repository is worked through AgentRail. AgentRail has already assigned the
 task and owns lifecycle state. If you need to inspect the current assignment,
 use `agentrail run current` or `agentrail run actions`. Do not call broad
 AgentRail task, CI, review, ship, rollback, provider, or operator endpoints.
-Edit code in the provided worktree, validate the change, commit locally, write
-the handoff file, and report with `agentrail agent report`.
+Edit code in the provided worktree, validate the change, leave worktree changes
+in place for AgentRail to commit, write the result file, and report with
+`agentrail agent report`.
 ```
 
 ## TypeScript Harness Recipe

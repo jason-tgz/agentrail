@@ -268,13 +268,13 @@ test("agent run --once starts assigned work, records the run, and writes markdow
   const promptText = await readFile(runs[0].promptPath, "utf8");
   assert.match(promptText, /AGEA-RUN-001/);
   assert.match(promptText, /Recipe file:/);
-  assert.match(promptText, /Handoff file:/);
+  assert.match(promptText, /Result file:/);
   assert.match(promptText, /Run context file:/);
   assert.match(promptText, /agentrail run current/);
   assert.match(promptText, /agentrail run actions/);
   assert.match(promptText, /agentrail agent report --status progress/);
   assert.match(promptText, /agentrail agent report --status completed/);
-  assert.match(promptText, /handoff file is AgentRail's recovery path/);
+  assert.match(promptText, /agentrail agent report --status completed --result-file/);
 
   const notePath = path.join(homePath, "notes", "runs", `${runs[0].runId}.md`);
   const noteText = await readFile(notePath, "utf8");
@@ -1452,6 +1452,22 @@ test("agent run does not replay a stale start response after blocker retry", asy
     reviewOutcome: "changes_requested",
     updatedAt: "2026-05-09T11:02:00.000Z",
   });
+  const priorRunStore = new AgentRunStore({ storagePath: path.join(homePath, "stores", "agent-runs.json") });
+  priorRunStore.createRun(makeStoredRun({
+    runId: "run_previous_blocked",
+    taskId: task.id,
+    taskIdentifier: task.identifier,
+    status: "awaiting_user",
+    updatedAt: "2026-05-09T11:01:30.000Z",
+    userAction: {
+      kind: "awaiting_user",
+      taskId: task.id,
+      reason: "missing_github_token",
+      actionRequired: "Reconnect GitHub.",
+      resumeInstructions: "After GitHub is reconnected, rerun validation and submit the task.",
+      createdAt: "2026-05-09T11:01:00.000Z",
+    },
+  }));
 
   const exitCode = await runCli(["agent", "run", "--once"], {
     cwd: repoRoot,
@@ -1465,6 +1481,9 @@ test("agent run does not replay a stale start response after blocker retry", asy
         assert.match(prompt, /Review outcome: changes_requested/u);
         assert.match(prompt, /Review feedback:/u);
         assert.match(prompt, /Please add the follow-up alias\./u);
+        assert.match(prompt, /Resume context from previous blocker:/u);
+        assert.match(prompt, /Reconnect GitHub\./u);
+        assert.match(prompt, /After GitHub is reconnected, rerun validation and submit the task\./u);
         assert.ok(handoffPath, "handoffPath must be defined");
         await writeFile(logPath, "start retry run\n", "utf8");
         await writeFile(path.join(worktreePath, "README.md"), "start retry completed\n", "utf8");
@@ -2204,6 +2223,87 @@ test("agent report writes blocked metadata to local report files", async (t) => 
   });
 });
 
+test("agent report derives blocked metadata from a managed result file", async (t) => {
+  const repoRoot = await mkdtemp(path.join(os.tmpdir(), "agentrail-agent-local-blocked-result-"));
+  const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
+  const reportPath = path.join(homePath, "runs", "run_local_blocked_result", "reports.jsonl");
+  const resultPath = path.join(repoRoot, ".agentrail-run", "result.json");
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+  const previousEnv = {
+    AGENTRAIL_HOME: process.env.AGENTRAIL_HOME,
+    AGENTRAIL_BASE_URL: process.env.AGENTRAIL_BASE_URL,
+    AGENTRAIL_API_KEY: process.env.AGENTRAIL_API_KEY,
+    AGENTRAIL_RUN_ID: process.env.AGENTRAIL_RUN_ID,
+    AGENTRAIL_RUN_REPORT_PATH: process.env.AGENTRAIL_RUN_REPORT_PATH,
+    AGENTRAIL_RESULT_PATH: process.env.AGENTRAIL_RESULT_PATH,
+  };
+  process.env.AGENTRAIL_HOME = homePath;
+  delete process.env.AGENTRAIL_BASE_URL;
+  delete process.env.AGENTRAIL_API_KEY;
+  process.env.AGENTRAIL_RUN_ID = "run_local_blocked_result";
+  process.env.AGENTRAIL_RUN_REPORT_PATH = reportPath;
+  process.env.AGENTRAIL_RESULT_PATH = resultPath;
+
+  t.after(async () => {
+    await rm(repoRoot, { recursive: true, force: true });
+    await rm(homePath, { recursive: true, force: true });
+    for (const [key, value] of Object.entries(previousEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  await mkdir(path.dirname(resultPath), { recursive: true });
+  await writeFile(resultPath, `${JSON.stringify({
+    version: 1,
+    status: "blocked",
+    summary: "Missing GitHub token.",
+    blocker: {
+      reason: "missing_github_token",
+      actionRequired: "Reconnect GitHub.",
+      resumeInstructions: "Retry the task after GitHub is reconnected.",
+    },
+  })}\n`, "utf8");
+
+  const exitCode = await runCli([
+    "agent",
+    "report",
+    "--status",
+    "blocked",
+    "--result-file",
+    resultPath,
+    "--json",
+  ], {
+    cwd: repoRoot,
+    stdout,
+    stderr,
+  });
+
+  assert.equal(exitCode, 0, stderr.toString());
+  const lines = (await readFile(reportPath, "utf8")).trim().split("\n");
+  assert.equal(lines.length, 1);
+  assert.deepEqual(JSON.parse(lines[0]), {
+    version: 1,
+    runId: "run_local_blocked_result",
+    status: "blocked",
+    summary: "Missing GitHub token.",
+    reason: "missing_github_token",
+    actionRequired: "Reconnect GitHub.",
+    resumeInstructions: "Retry the task after GitHub is reconnected.",
+    handoff: {
+      version: 1,
+      status: "blocked",
+      summary: "Missing GitHub token.",
+      blocker: {
+        reason: "missing_github_token",
+        actionRequired: "Reconnect GitHub.",
+        resumeInstructions: "Retry the task after GitHub is reconnected.",
+      },
+    },
+  });
+});
+
 test("agent report posts blocked metadata using runner environment", async (t) => {
   const repoRoot = await mkdtemp(path.join(os.tmpdir(), "agentrail-agent-report-blocked-"));
   const stdout = createMemoryWriter();
@@ -2895,14 +2995,15 @@ test("agent run blocks a task after repeated managed-run infrastructure failures
   });
 
   assert.equal(exitCode, 0, stderr.toString());
-  assert.match(stderr.toString(), /Blocked AGEA-RUN-RECLAIM-LIMIT after 2 recent managed-run infrastructure failures/);
+  assert.match(stderr.toString(), /Task AGEA-RUN-RECLAIM-LIMIT .* is waiting for user action/);
+  assert.match(stderr.toString(), /agentrail task resume/);
   const storedTask = harness.taskQueue.getRawTask(task.id);
   assert.equal(storedTask?.status, "blocked");
   assert.deepEqual(storedTask?.availableActions, ["resolve_blocker"]);
   assert.equal(storedTask?.blocker?.kind, "awaiting_user");
   assert.equal(storedTask?.blocker?.reason, "managed_run_reclaim_limit_reached");
   assert.match(storedTask?.blocker?.actionRequired ?? "", /Review managed runner logs/);
-  assert.match(storedTask?.blocker?.resumeInstructions ?? "", /resolve the blocker/);
+  assert.match(storedTask?.blocker?.resumeInstructions ?? "", /resume command/);
 });
 
 test("agent run does not overwrite an existing awaiting-user blocker after reclaim", async (t) => {
@@ -3209,7 +3310,7 @@ test("agent run marks a zero-exit runner as failed when it does not write a hand
   const [run] = runStore.listRuns();
   assert.ok(run);
   assert.equal(run.status, "failed");
-  assert.match(run.summary ?? "", /handoff file/i);
+  assert.match(run.summary ?? "", /result file/i);
   assert.equal(run.userAction?.reason, "runner_execution_failed");
 
   const storedTask = harness.taskQueue.getRawTask(task.id);
@@ -3300,6 +3401,91 @@ test("agent run records a user handoff without submitting the task", async (t) =
   assert.ok(run);
   assert.equal(run.status, "awaiting_user");
   assert.equal(run.summary, "Could not validate the task.");
+});
+
+test("agent run records blocked result file metadata on the run record", async (t) => {
+  const repoRoot = await mkdtemp(path.join(os.tmpdir(), "agentrail-agent-run-blocked-result-"));
+  const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
+  const harness = await createHarness();
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+  const previousHome = process.env.AGENTRAIL_HOME;
+  process.env.AGENTRAIL_HOME = homePath;
+
+  t.after(async () => {
+    await rm(repoRoot, { recursive: true, force: true });
+    await rm(homePath, { recursive: true, force: true });
+    if (previousHome === undefined) delete process.env.AGENTRAIL_HOME;
+    else process.env.AGENTRAIL_HOME = previousHome;
+    await harness.close();
+  });
+
+  await writeSetupRepo(repoRoot, homePath, harness.baseUrl, false);
+  const task = harness.taskQueue.createTask({
+    identifier: "AGEA-RUN-BLOCKED-RESULT",
+    title: "Needs user action from result file",
+    assignee: { id: "agt_runner", name: "Runner" },
+    assigneeAgentId: "agt_runner",
+    status: "todo",
+    availableActions: ["start"],
+  });
+  await writeAgentEnv(homePath, {
+    AGENTRAIL_BASE_URL: harness.baseUrl,
+    AGENTRAIL_API_KEY: harness.apiKey,
+    AGENTRAIL_AGENT_ID: "agt_runner",
+    AGENTRAIL_AGENT_RUNNER: "codex",
+    AGENTRAIL_REPO_ALLOWLIST: "oxnw/agentrail",
+  });
+
+  const exitCode = await runCli(["agent", "run", "--once"], {
+    cwd: repoRoot,
+    stdout,
+    stderr,
+    agentRunner: {
+      prepareWorktree: async ({ worktreePath }) => {
+        await initGitWorktree(worktreePath);
+      },
+      launchRunner: async ({ logPath, handoffPath }) => {
+        assert.ok(handoffPath, "handoffPath must be defined");
+        await writeFile(logPath, "missing provider setup", "utf8");
+        await writeFile(handoffPath, `${JSON.stringify({
+          version: 1,
+          status: "blocked",
+          summary: "Provider setup is missing.",
+          blocker: {
+            reason: "missing_provider_setup",
+            actionRequired: "Connect the provider.",
+            resumeInstructions: "Run the task again after the provider is connected.",
+          },
+        })}\n`, "utf8");
+        return {
+          status: "succeeded",
+          exitCode: 0,
+          summary: "Runner needs user action.",
+        };
+      },
+      publishBranch: async () => {
+        throw new Error("publish should not run for blocked result files");
+      },
+    },
+  });
+
+  assert.equal(exitCode, 0, stderr.toString());
+  const storedTask = harness.taskQueue.getRawTask(task.id);
+  assert.equal(storedTask?.status, "blocked");
+  assert.equal(storedTask?.blocker?.reason, "missing_provider_setup");
+
+  const runStore = new AgentRunStore({
+    storagePath: path.join(homePath, "stores", "agent-runs.json"),
+  });
+  const [run] = runStore.listRuns();
+  assert.ok(run);
+  assert.equal(run.status, "awaiting_user");
+  assert.equal(run.summary, "Provider setup is missing.");
+  assert.equal(run.reports[0].status, "blocked");
+  assert.equal(run.userAction?.reason, "missing_provider_setup");
+  assert.equal(run.userAction?.actionRequired, "Connect the provider.");
+  assert.equal(run.userAction?.resumeInstructions, "Run the task again after the provider is connected.");
 });
 
 test("agent run blocks Cursor in strict mode when runner policy cannot be enforced", async (t) => {
@@ -3887,7 +4073,7 @@ test("run current and run actions read managed run context from a local snapshot
       nextActions: [
         {
           id: "submit",
-          label: "Finish the code change, commit locally, write the handoff file, then report completion.",
+          label: "Finish the code change, leave worktree changes in place, write the result file, then report completion.",
         },
       ],
     },
@@ -3972,7 +4158,7 @@ test("run current prefers live run context when a context token is available", a
           nextActions: [
             {
               id: "submit",
-              label: "Finish the code change, commit locally, write the handoff file, then report completion.",
+              label: "Finish the code change, leave worktree changes in place, write the result file, then report completion.",
             },
           ],
         },

@@ -3,7 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { appendFile, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { AgentRunStore, createRunContextToken, hashRunContextToken, type AgentRunRecord, type AgentRunReportInput, type AgentRunStatus } from "../agent-run-store.ts";
+import { AgentRunStore, createRunContextToken, hashRunContextToken, type AgentRunRecord, type AgentRunReportInput, type AgentRunReportStatus, type AgentRunStatus, type AgentRunUserAction } from "../agent-run-store.ts";
 import { parseSimpleEnv } from "../env-file.ts";
 import { buildManagedRunContextEnvelope } from "../managed-run-context.ts";
 import { resolveManagedRunReclaimPolicy, type ManagedRunReclaimPolicy } from "../managed-run-reclaim-policy.ts";
@@ -39,6 +39,7 @@ import type {
   TelemetryTaskStatus,
 } from "../telemetry.ts";
 import { createCliTelemetry, safeTelemetryRunner } from "./telemetry-hook.ts";
+import { formatBlockedTaskUserAction } from "../blocked-task-message.ts";
 
 interface Writer {
   write(chunk: string | Uint8Array): boolean;
@@ -105,6 +106,7 @@ interface AgentReportFlags {
   reason?: string;
   actionRequired?: string;
   resumeInstructions?: string;
+  resultFile?: string;
   handoffFile?: string;
   json?: boolean;
 }
@@ -383,7 +385,6 @@ export async function runAgentReport(argv: string[], options: Pick<RunAgentRunne
   const runId = flags.runId ?? envValues.AGENTRAIL_RUN_ID ?? null;
   const reportPath = envValues.AGENTRAIL_RUN_REPORT_PATH ?? null;
   const status = flags.status ?? null;
-  const summary = flags.summary ?? null;
   if (!runId) {
     options.stderr.write("agentrail agent report requires AGENTRAIL_RUN_ID in the runner environment.\n");
     return 1;
@@ -392,27 +393,29 @@ export async function runAgentReport(argv: string[], options: Pick<RunAgentRunne
     options.stderr.write("agentrail agent report requires --status progress|blocked|completed.\n");
     return 1;
   }
-  if (!summary || summary.trim().length === 0) {
-    options.stderr.write("agentrail agent report requires --summary.\n");
-    return 1;
-  }
-  const blockedMetadata = status === "blocked"
-    ? validateBlockedReportFlags(flags, options.stderr)
-    : null;
-  if (blockedMetadata === false) {
-    return 1;
-  }
 
-  const handoffFile = flags.handoffFile ?? (status === "completed" ? envValues.AGENTRAIL_HANDOFF_PATH : undefined);
+  const handoffFile = resolveReportResultFile(flags, status, envValues);
   const handoffResult = await readReportHandoffFile({
     cwd: options.cwd,
     handoffFile,
+    status,
     stderr: options.stderr,
   });
   if (!handoffResult.ok) {
     return 1;
   }
   const handoff = handoffResult.value;
+  const summary = resolveReportSummary(flags, handoff);
+  if (!summary) {
+    options.stderr.write("agentrail agent report requires --summary or a result file summary.\n");
+    return 1;
+  }
+  const blockedMetadata = status === "blocked"
+    ? resolveBlockedReportMetadata(flags, handoff, options.stderr)
+    : null;
+  if (blockedMetadata === false) {
+    return 1;
+  }
 
   if (reportPath) {
     await writeLocalRunReport({
@@ -466,10 +469,12 @@ export async function runAgentReport(argv: string[], options: Pick<RunAgentRunne
 async function readReportHandoffFile({
   cwd,
   handoffFile,
+  status,
   stderr,
 }: {
   cwd: string;
   handoffFile: string | undefined;
+  status: AgentRunReportStatus;
   stderr: Writer;
 }): Promise<{ ok: true; value: unknown | undefined } | { ok: false }> {
   if (!handoffFile) {
@@ -478,10 +483,12 @@ async function readReportHandoffFile({
 
   const resolvedPath = path.resolve(cwd, handoffFile);
   try {
-    return { ok: true, value: JSON.parse(await readFile(resolvedPath, "utf8")) as unknown };
+    const value = JSON.parse(await readFile(resolvedPath, "utf8")) as unknown;
+    validateReportFileMatchesStatus(value, status);
+    return { ok: true, value };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    stderr.write(`Failed to read handoff file at ${resolvedPath}: ${message}\n`);
+    stderr.write(`Failed to read result file at ${resolvedPath}: ${message}\n`);
     return { ok: false };
   }
 }
@@ -710,6 +717,7 @@ async function executeAgentRun({
         taskId: run.taskId,
         taskIdentifier: run.taskIdentifier,
         worktreePath: run.worktreePath,
+        userAction: run.userAction,
       });
       if (maxRuns !== undefined && maxRuns <= totalRuns) {
         return hadFailure ? 1 : 0;
@@ -755,7 +763,7 @@ async function handleReclaimedRuns({
     const blocker: BlockedReportMetadata = {
       reason: "managed_run_reclaim_limit_reached",
       actionRequired: `Review managed runner logs for ${run.taskIdentifier} and fix the runner configuration or environment before retrying. AgentRail saw ${recentFailures} recent infrastructure failures for this task.`,
-      resumeInstructions: "Fix the runner failure, then resolve the blocker so AgentRail can start a fresh managed run.",
+      resumeInstructions: "Fix the runner failure, then run the resume command so AgentRail can start a fresh managed run.",
     };
     let task: TaskDetail;
     try {
@@ -779,7 +787,20 @@ async function handleReclaimedRuns({
       blocker,
       idempotencyKey: `managed-run-reclaim-limit:${run.runId}`,
     });
-    stderr.write(`Blocked ${task.identifier} after ${recentFailures} recent managed-run infrastructure failures.\n`);
+    stderr.write(`${formatBlockedTaskUserAction({
+      id: task.id,
+      identifier: task.identifier,
+      title: task.title,
+      blocker: {
+        kind: "awaiting_user",
+        sourceRunId: run.runId,
+        sourceAgentId: agentId,
+        reason: blocker.reason,
+        actionRequired: blocker.actionRequired,
+        resumeInstructions: blocker.resumeInstructions,
+        createdAt: new Date(0).toISOString(),
+      },
+    })}\n`);
   }
 }
 
@@ -839,6 +860,7 @@ async function executeSingleTaskRun({
   const runnerReportPath = path.join(runnerMailboxDir, "reports.jsonl");
   const contextPath = path.join(runDir, "context.json");
   const runContextToken = createRunContextToken();
+  const resumeContext = findLatestTaskUserAction(runStore, task.id);
   const reviewFeedback = await fetchReviewFeedbackForPrompt({
     baseUrl,
     apiKey,
@@ -860,6 +882,7 @@ async function executeSingleTaskRun({
     contextPath,
     ciStatus,
     reviewFeedback,
+    resumeContext,
   });
   const runnerPlan = compileRunnerExecutionPlan({
     runner,
@@ -958,7 +981,7 @@ async function executeSingleTaskRun({
       const blocker = {
         reason: "runner_policy_not_enforced",
         actionRequired: `Choose a runner/policy AgentRail can enforce, or configure an external sandbox/advisory mode. ${summary}`,
-        resumeInstructions: "Update the agent runner policy or selected runner, then resolve the blocker so AgentRail can start a fresh managed run.",
+        resumeInstructions: "Update the agent runner policy or selected runner, then run `agentrail task resume <task-id>` so AgentRail can start a fresh managed run.",
       };
       return await blockManagedRunAwaitingUser({
         baseUrl,
@@ -995,7 +1018,7 @@ async function executeSingleTaskRun({
         blocker: {
           reason: filesystemPreflight.reason ?? "runner_policy_denied_files_present",
           actionRequired: `Remove or relocate files matched by the runner policy before retrying. ${summary}`,
-          resumeInstructions: "Resolve the denied files, then resolve the blocker so AgentRail can start a fresh managed run.",
+          resumeInstructions: "Resolve the denied files, then run `agentrail task resume <task-id>` so AgentRail can start a fresh managed run.",
         },
       });
     }
@@ -1051,7 +1074,7 @@ async function executeSingleTaskRun({
         blocker: {
           reason: filesystemPostRun.reason ?? "runner_policy_violation",
           actionRequired: `The runner modified files denied by policy. Review and remove those changes before retrying. ${summary}`,
-          resumeInstructions: "Resolve the denied file changes, then resolve the blocker so AgentRail can start a fresh managed run.",
+          resumeInstructions: "Resolve the denied file changes, then run `agentrail task resume <task-id>` so AgentRail can start a fresh managed run.",
         },
       });
     }
@@ -1231,7 +1254,7 @@ function buildRunnerFailureBlocker(message: string, runId: string): BlockedRepor
   return {
     reason: "runner_execution_failed",
     actionRequired: `Review managed runner logs for ${runId} and fix the runner failure before retrying. Last error: ${visibleMessage}`,
-    resumeInstructions: "Fix the runner failure, then resolve the blocker so AgentRail can start a fresh managed run.",
+    resumeInstructions: "Fix the runner failure, then run `agentrail task resume <task-id>` so AgentRail can start a fresh managed run.",
   };
 }
 
@@ -1418,6 +1441,40 @@ async function processRunnerHandoff({
   await consumeLocalRunReports({ reportPath, runId, runStore });
   const reportedRun = runStore.getRun(runId);
   const latestReport = reportedRun?.reports[reportedRun.reports.length - 1] ?? null;
+  const blockedFileHandoff = await readOptionalBlockedRunnerHandoff({
+    handoffPath,
+    worktreePath,
+  });
+  if (blockedFileHandoff) {
+    const reported = runStore.reportRun(runId, {
+      status: "blocked",
+      summary: blockedFileHandoff.summary,
+      reason: blockedFileHandoff.reason,
+      actionRequired: blockedFileHandoff.actionRequired,
+      resumeInstructions: blockedFileHandoff.resumeInstructions,
+    });
+    if (!reported) {
+      throw new Error(`Agent run ${runId} disappeared while recording blocked result metadata.`);
+    }
+    await blockTaskAwaitingUser({
+      baseUrl,
+      apiKey,
+      fetchImpl,
+      taskId: task.id,
+      runId,
+      agentId,
+      blocker: {
+        reason: blockedFileHandoff.reason,
+        actionRequired: blockedFileHandoff.actionRequired,
+        resumeInstructions: blockedFileHandoff.resumeInstructions,
+      },
+    });
+    return {
+      status: "awaiting_user",
+      exitCode: result.exitCode,
+      summary: blockedFileHandoff.summary,
+    };
+  }
   if (!reportedRun?.reportedHandoff && latestReport?.status === "blocked") {
     const blocker = blockedMetadataFromRun(reportedRun, latestReport.summary);
     await blockTaskAwaitingUser({
@@ -1487,7 +1544,7 @@ async function processRunnerHandoff({
     const blocker = {
       reason: "manual_runner_continuation",
       actionRequired: "Continue the task in the external runner.",
-      resumeInstructions: "After the manual work is complete, report completion or resolve the blocker to start a fresh run.",
+      resumeInstructions: "After the manual work is complete, report completion or run `agentrail task resume <task-id>` to start a fresh run.",
     };
     const updated = runStore.reportRun(runId, {
       status: "blocked",
@@ -1799,9 +1856,32 @@ async function readRunnerHandoff({
     parsed = JSON.parse(await readFile(handoffPath, "utf8"));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Runner did not write a valid handoff file at ${handoffPath}: ${message}`);
+    throw new Error(`Runner did not write a valid result file at ${handoffPath}: ${message}`);
   }
   return await validateRunnerHandoff(parsed, worktreePath);
+}
+
+async function readOptionalBlockedRunnerHandoff({
+  handoffPath,
+  worktreePath,
+}: {
+  handoffPath: string;
+  worktreePath: string;
+}): Promise<Extract<RunnerHandoff, { target: "user" }> | null> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await readFile(handoffPath, "utf8")) as unknown;
+  } catch (error) {
+    if (isNodeErrorWithCode(error, "ENOENT")) {
+      return null;
+    }
+    throw error;
+  }
+  if (!isRecord(parsed) || (parsed.status !== "blocked" && parsed.target !== "user")) {
+    return null;
+  }
+  const handoff = await validateRunnerHandoff(parsed, worktreePath);
+  return handoff.target === "user" ? handoff : null;
 }
 
 async function validateRunnerHandoff(value: unknown, worktreePath: string): Promise<RunnerHandoff> {
@@ -1813,7 +1893,7 @@ async function validateRunnerHandoff(value: unknown, worktreePath: string): Prom
   }
   if (value.status === "completed") {
     if (typeof value.summary !== "string" || value.summary.trim().length === 0) {
-      throw new Error("Runner did not write a valid handoff file: completed result summary must be a non-empty string.");
+      throw new Error("Runner did not write a valid result file: completed result summary must be a non-empty string.");
     }
     const commitSha = optionalString(value.commitSha, "commitSha");
     if (commitSha) {
@@ -2038,6 +2118,12 @@ function buildQueueVisibilitySummary({
   };
 }
 
+function findLatestTaskUserAction(runStore: AgentRunStore, taskId: string): AgentRunUserAction | null {
+  const run = runStore.listRuns()
+    .find((entry) => entry.taskId === taskId && entry.userAction);
+  return run?.userAction ?? null;
+}
+
 function topWaitingReason(entries: ManagedRunQueueEntry[]): string | null {
   return entries.find((entry) =>
     entry.state === "blocked"
@@ -2253,21 +2339,113 @@ interface BlockedReportMetadata {
   resumeInstructions: string;
 }
 
-function validateBlockedReportFlags(flags: AgentReportFlags, stderr: Writer): BlockedReportMetadata | false {
+function resolveReportResultFile(
+  flags: AgentReportFlags,
+  status: AgentRunReportStatus,
+  envValues: AgentEnvValues,
+): string | undefined {
+  if (flags.resultFile) {
+    return flags.resultFile;
+  }
+  if (flags.handoffFile) {
+    return flags.handoffFile;
+  }
+  if (status === "completed") {
+    return envValues.AGENTRAIL_RESULT_PATH ?? envValues.AGENTRAIL_HANDOFF_PATH;
+  }
+  return undefined;
+}
+
+function resolveReportSummary(flags: AgentReportFlags, handoff: unknown | undefined): string | null {
+  const flagSummary = flags.summary?.trim();
+  if (flagSummary) {
+    return flagSummary;
+  }
+  if (isRecord(handoff) && typeof handoff.summary === "string" && handoff.summary.trim().length > 0) {
+    return handoff.summary.trim();
+  }
+  return null;
+}
+
+function resolveBlockedReportMetadata(
+  flags: AgentReportFlags,
+  handoff: unknown | undefined,
+  stderr: Writer,
+): BlockedReportMetadata | false {
   const missing = [
     ["--reason", flags.reason],
     ["--action-required", flags.actionRequired],
     ["--resume-instructions", flags.resumeInstructions],
   ].filter(([, value]) => typeof value !== "string" || value.trim().length === 0).map(([flag]) => flag);
-  if (missing.length > 0) {
-    stderr.write(`agentrail agent report --status blocked requires ${missing.join(", ")}.\n`);
-    return false;
+  if (missing.length === 0) {
+    return {
+      reason: flags.reason!.trim(),
+      actionRequired: flags.actionRequired!.trim(),
+      resumeInstructions: flags.resumeInstructions!.trim(),
+    };
   }
-  return {
-    reason: flags.reason!.trim(),
-    actionRequired: flags.actionRequired!.trim(),
-    resumeInstructions: flags.resumeInstructions!.trim(),
-  };
+
+  const fileMetadata = blockedMetadataFromReportFile(handoff);
+  if (fileMetadata) {
+    return fileMetadata;
+  }
+
+  stderr.write(`agentrail agent report --status blocked requires ${missing.join(", ")} or a blocked --result-file.\n`);
+  return false;
+}
+
+function blockedMetadataFromReportFile(handoff: unknown | undefined): BlockedReportMetadata | null {
+  if (!isRecord(handoff)) {
+    return null;
+  }
+  if (handoff.status === "blocked" && isRecord(handoff.blocker)) {
+    const reason = optionalReportString(handoff.blocker.reason);
+    const actionRequired = optionalReportString(handoff.blocker.actionRequired);
+    const resumeInstructions = optionalReportString(handoff.blocker.resumeInstructions);
+    return reason && actionRequired && resumeInstructions
+      ? { reason, actionRequired, resumeInstructions }
+      : null;
+  }
+  if (handoff.target === "user") {
+    const reason = optionalReportString(handoff.reason);
+    const actionRequired = optionalReportString(handoff.actionRequired);
+    const resumeInstructions = optionalReportString(handoff.resumeInstructions);
+    return reason && actionRequired && resumeInstructions
+      ? { reason, actionRequired, resumeInstructions }
+      : null;
+  }
+  return null;
+}
+
+function optionalReportString(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+}
+
+function validateReportFileMatchesStatus(value: unknown, status: AgentRunReportStatus): void {
+  if (!isRecord(value)) {
+    throw new Error("Result file must be a JSON object.");
+  }
+  const resultStatus = typeof value.status === "string" ? value.status : null;
+  if (resultStatus && resultStatus !== status) {
+    throw new Error(`Result file status must match report status ${status}.`);
+  }
+  if (!resultStatus && value.target === "user" && status !== "blocked") {
+    throw new Error(`Legacy user handoff files can only be reported with status blocked.`);
+  }
+  if (!resultStatus && value.target === "agentrail" && status !== "completed") {
+    throw new Error(`Legacy AgentRail handoff files can only be reported with status completed.`);
+  }
+  if (resultStatus === "completed" && optionalReportString(value.summary) === null) {
+    throw new Error("Completed result file summary must be a non-empty string.");
+  }
+  if (resultStatus === "blocked") {
+    if (optionalReportString(value.summary) === null) {
+      throw new Error("Blocked result file summary must be a non-empty string.");
+    }
+    if (!blockedMetadataFromReportFile(value)) {
+      throw new Error("Blocked result file must include blocker.reason, blocker.actionRequired, and blocker.resumeInstructions.");
+    }
+  }
 }
 
 function blockedMetadataFromRun(run: AgentRunRecord, summary: string): BlockedReportMetadata {
@@ -2427,14 +2605,11 @@ function renderManagedAgentRecipe(): string {
     "2. Use only run-scoped AgentRail commands from the child process: `agentrail run current`, `agentrail run actions`, and `agentrail agent report`.",
     "3. Do not hand-roll AgentRail API calls, query broad task lifecycle endpoints, push branches, create pull requests, ship, or roll back directly.",
     "4. Report meaningful progress with `agentrail agent report --status progress --summary \"short update\"`.",
-    "5. If blocked, report the blocker with `agentrail agent report --status blocked --summary \"what user action is needed\" --reason \"short reason\" --action-required \"what the user must do\" --resume-instructions \"how to continue after the user acts\"`.",
-    "6. For any blocker, also write a `target: \"user\"` handoff file at `$AGENTRAIL_HANDOFF_PATH` so AgentRail can recover if the report command fails.",
-    "7. Run the smallest relevant validation before reporting completion.",
-    "8. Leave completed worktree changes in place for AgentRail to commit; do not run `git add`, `git commit`, `git push`, or create a pull request directly.",
-    "9. Write the structured handoff JSON file at `$AGENTRAIL_HANDOFF_PATH` before exiting.",
-    "10. Report completion with `agentrail agent report --status completed --summary \"short completion summary\" --handoff-file \"$AGENTRAIL_HANDOFF_PATH\"`.",
-    "11. Use `target: \"agentrail\"` when AgentRail should publish and continue the lifecycle.",
-    "12. Use `target: \"user\"` when missing credentials, provider failures, sandbox restrictions, tooling, or validation failures require user intervention.",
+    "5. Run the smallest relevant validation before reporting completion.",
+    "6. Leave completed worktree changes in place for AgentRail to commit; do not run `git add`, `git commit`, `git push`, or create a pull request directly.",
+    "7. Write the structured result JSON file at `$AGENTRAIL_RESULT_PATH` before exiting.",
+    "8. Report completion with `agentrail agent report --status completed --result-file \"$AGENTRAIL_RESULT_PATH\"`.",
+    "9. If blocked, write a blocked result file and report it with `agentrail agent report --status blocked --result-file \"$AGENTRAIL_RESULT_PATH\"`.",
     "",
     "## Run-Scoped AgentRail Commands",
     "",
@@ -2442,10 +2617,11 @@ function renderManagedAgentRecipe(): string {
     "- `agentrail run actions` shows only the allowed next AgentRail actions for this run.",
     "- `agentrail agent report` reports progress, blockers, or completion for this run.",
     "",
-    "## Handoff Contract",
+    "## Result File Contract",
     "",
-    "- For `target: \"agentrail\"`, write JSON with `version`, `target`, `summary`, and optional `checks`, `artifacts`, `pullRequest`, and `commitSha` if you already have a reachable commit.",
-    "- For `target: \"user\"`, write JSON with `version`, `target`, `summary`, `reason`, `actionRequired`, and `resumeInstructions`.",
+    "- Completed: `{\"version\":1,\"status\":\"completed\",\"summary\":\"what changed\",\"checks\":[],\"artifacts\":[]}`.",
+    "- Blocked: `{\"version\":1,\"status\":\"blocked\",\"summary\":\"what is blocked\",\"blocker\":{\"reason\":\"short reason\",\"actionRequired\":\"what the user must do\",\"resumeInstructions\":\"how to continue after the user acts\"}}`.",
+    "- `AGENTRAIL_HANDOFF_PATH`, `--handoff-file`, and legacy target-based handoff JSON are still accepted for compatibility, but new managed runs should use `AGENTRAIL_RESULT_PATH`.",
     "- Do not edit `AGENTS.md`, `CLAUDE.md`, `.agentrail/*`, or other instruction files unless the task explicitly asks for that change.",
     "- Do not expose secrets in logs, prompts, commits, or final summaries.",
     "",
@@ -2461,6 +2637,7 @@ function buildPrompt({
   contextPath,
   ciStatus,
   reviewFeedback,
+  resumeContext,
 }: {
   task: TaskDetail;
   repo: ConnectedRepo;
@@ -2470,6 +2647,7 @@ function buildPrompt({
   contextPath: string;
   ciStatus: CiStatusForPrompt | null;
   reviewFeedback: ReviewFeedbackForPrompt | null;
+  resumeContext: AgentRunUserAction | null;
 }): string {
   return [
     `You are working on AgentRail task ${task.identifier}.`,
@@ -2481,7 +2659,7 @@ function buildPrompt({
     `Status: ${task.status}`,
     task.reviewOutcome ? `Review outcome: ${task.reviewOutcome}` : "",
     `Recipe file: ${recipePath}`,
-    `Handoff file: ${handoffPath}`,
+    `Result file: ${handoffPath}`,
     `Run context file: ${contextPath}`,
     `Available AgentRail actions: ${task.availableActions.join(", ") || "none"}`,
     ``,
@@ -2490,6 +2668,7 @@ function buildPrompt({
     Array.isArray(task.acceptanceCriteria) && task.acceptanceCriteria.length > 0
       ? `Acceptance criteria:\n${task.acceptanceCriteria.map((item) => `- ${item}`).join("\n")}`
       : "",
+    formatResumeContextForPrompt(resumeContext),
     formatCiStatusForPrompt(ciStatus),
     formatReviewFeedbackForPrompt(reviewFeedback),
     ``,
@@ -2500,15 +2679,26 @@ function buildPrompt({
     `Use agentrail run current or agentrail run actions only if you need to re-read this run's assignment or allowed next actions.`,
     `Do not hand-roll AgentRail API calls, run git add, run git commit, push branches, or create pull requests directly; use the run-scoped AgentRail commands instead.`,
     `Report meaningful progress with: agentrail agent report --status progress --summary "short update".`,
-    `If blocked by missing credentials, provider access, sandbox limits, or validation failures, report: agentrail agent report --status blocked --summary "what user action is needed" --reason "short reason" --action-required "what the user must do" --resume-instructions "how to continue after the user acts".`,
-    `For any blocker, also write a target "user" handoff file; if the report command fails, the handoff file is AgentRail's recovery path.`,
-    `When the work is ready, leave the validated worktree changes in place and write the handoff JSON file at the handoff path; AgentRail will commit and publish the changes.`,
-    `After writing the handoff file, report completion with: agentrail agent report --status completed --summary "short completion summary" --handoff-file "$AGENTRAIL_HANDOFF_PATH".`,
-    `Use target "agentrail" when AgentRail should commit, publish, and continue the lifecycle, or target "user" when user action is required.`,
-    `AgentRail handoff shape: {"version":1,"target":"agentrail","summary":"...","checks":[],"artifacts":[]}.`,
-    `User handoff shape: {"version":1,"target":"user","summary":"...","reason":"...","actionRequired":"...","resumeInstructions":"..."}.`,
+    `If blocked by missing credentials, provider access, sandbox limits, or validation failures, write a blocked result file and report it with: agentrail agent report --status blocked --result-file "$AGENTRAIL_RESULT_PATH".`,
+    `When the work is ready, leave the validated worktree changes in place and write the completed result JSON file at the result path; AgentRail will commit and publish the changes.`,
+    `After writing the result file, report completion with: agentrail agent report --status completed --result-file "$AGENTRAIL_RESULT_PATH".`,
+    `Completed result shape: {"version":1,"status":"completed","summary":"...","checks":[],"artifacts":[]}.`,
+    `Blocked result shape: {"version":1,"status":"blocked","summary":"...","blocker":{"reason":"...","actionRequired":"...","resumeInstructions":"..."}}.`,
     `Do not expose secrets in output.`,
   ].filter(Boolean).join("\n");
+}
+
+function formatResumeContextForPrompt(resumeContext: AgentRunUserAction | null): string {
+  if (!resumeContext) {
+    return "";
+  }
+  return [
+    "Resume context from previous blocker:",
+    `- Previous blocker reason: ${truncateForPrompt(resumeContext.reason, 300)}`,
+    `- User action that was needed: ${truncateForPrompt(resumeContext.actionRequired, 500)}`,
+    `- Resume instructions: ${truncateForPrompt(resumeContext.resumeInstructions, 500)}`,
+    "- The task is runnable again, so assume the user completed the required action and continue from the resume instructions.",
+  ].join("\n");
 }
 
 async function fetchCiStatusForPrompt({
@@ -3091,6 +3281,9 @@ function parseAgentReportArgs(argv: string[]): AgentReportFlags {
       case "--resume-instructions":
         flags.resumeInstructions = nextValue(argv, ++index, arg);
         break;
+      case "--result-file":
+        flags.resultFile = nextValue(argv, ++index, arg);
+        break;
       case "--handoff-file":
         flags.handoffFile = nextValue(argv, ++index, arg);
         break;
@@ -3141,6 +3334,25 @@ function writeRunSummary(output: Writer, json: boolean | undefined, body: Record
   }
   if (body.status === "failed" && body.error) {
     output.write(`Run failed for ${String(body.taskIdentifier)}: ${String(body.error)}.\n`);
+    return;
+  }
+  if (body.status === "awaiting_user") {
+    const userAction = isRecord(body.userAction) ? body.userAction : null;
+    output.write(`${formatBlockedTaskUserAction({
+      id: String(body.taskId),
+      identifier: typeof body.taskIdentifier === "string" ? body.taskIdentifier : null,
+      blocker: userAction
+        ? {
+          kind: "awaiting_user",
+          sourceRunId: typeof body.runId === "string" ? body.runId : "unknown",
+          sourceAgentId: typeof userAction.sourceAgentId === "string" ? userAction.sourceAgentId : "unknown",
+          reason: typeof userAction.reason === "string" ? userAction.reason : "user_action_required",
+          actionRequired: typeof userAction.actionRequired === "string" ? userAction.actionRequired : "Complete the requested user action.",
+          resumeInstructions: typeof userAction.resumeInstructions === "string" ? userAction.resumeInstructions : "Resume the task after the user action is complete.",
+          createdAt: typeof userAction.createdAt === "string" ? userAction.createdAt : new Date(0).toISOString(),
+        }
+        : null,
+    })}\n`);
     return;
   }
   output.write(`Run ${String(body.runId)} ${String(body.status)} for ${String(body.taskIdentifier)} in ${String(body.worktreePath)}.\n`);
@@ -3216,7 +3428,8 @@ function renderAgentReportUsage(): string {
     "  --action-required <text>  Required with --status blocked.",
     "  --resume-instructions <text>",
     "                            Required with --status blocked.",
-    "  --handoff-file <path>     Include a handoff JSON payload.",
+    "  --result-file <path>      Include a managed result JSON payload.",
+    "  --handoff-file <path>     Legacy alias for --result-file.",
     "  --json",
     "",
   ].join("\n");

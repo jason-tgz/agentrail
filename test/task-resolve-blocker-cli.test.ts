@@ -110,6 +110,63 @@ test("agentrail task resolve-blocker resolves a blocked task through the CLI", a
   assert.equal(stored?.blocker, null);
 });
 
+test("agentrail task resume resolves a blocked task with the default summary", async (t) => {
+  const { apiKey, baseUrl, task, taskQueue } = await createBlockedTaskFixture(t);
+  const stdout = new BufferWriter();
+  const stderr = new BufferWriter();
+
+  const exitCode = await runCli(
+    [
+      "task",
+      "resume",
+      task.id,
+      "--base-url",
+      baseUrl,
+      "--setup-api-key",
+      apiKey,
+    ],
+    { cwd: process.cwd(), stdout, stderr },
+  );
+
+  assert.equal(exitCode, 0, stderr.toString());
+  assert.match(stdout.toString(), new RegExp(`Resolved blocker for ${task.id}\\.\\nStatus: todo\\n`));
+  assert.equal(stderr.toString(), "");
+  const stored = taskQueue.getRawTask(task.id);
+  assert.equal(stored?.status, "todo");
+  assert.deepEqual(stored?.availableActions, ["start"]);
+  assert.equal(stored?.blocker, null);
+});
+
+test("agentrail task resume --json prints a parseable API envelope", async (t) => {
+  const { apiKey, baseUrl, task } = await createBlockedTaskFixture(t);
+  const stdout = new BufferWriter();
+  const stderr = new BufferWriter();
+
+  const exitCode = await runCli(
+    [
+      "task",
+      "resume",
+      task.id,
+      "--summary",
+      "User chose production.",
+      "--base-url",
+      baseUrl,
+      "--setup-api-key",
+      apiKey,
+      "--json",
+    ],
+    { cwd: process.cwd(), stdout, stderr },
+  );
+
+  assert.equal(exitCode, 0, stderr.toString());
+  assert.equal(stderr.toString(), "");
+  const body = JSON.parse(stdout.toString());
+  assert.equal(body.data.id, task.id);
+  assert.equal(body.data.status, "todo");
+  assert.deepEqual(body.data.availableActions, ["start"]);
+  assert.equal(body.data.blocker, null);
+});
+
 test("agentrail task resolve-blocker --json prints a parseable API envelope", async (t) => {
   const { apiKey, baseUrl, task } = await createBlockedTaskFixture(t);
   const stdout = new BufferWriter();
@@ -139,6 +196,21 @@ test("agentrail task resolve-blocker --json prints a parseable API envelope", as
   assert.equal(body.data.status, "todo");
   assert.deepEqual(body.data.availableActions, ["start"]);
   assert.equal(body.data.blocker, null);
+});
+
+test("agentrail task resume returns code 1 with clear stderr when task id is missing", async () => {
+  const stdout = new BufferWriter();
+  const stderr = new BufferWriter();
+
+  const exitCode = await runCli(["task", "resume"], {
+    cwd: process.cwd(),
+    stdout,
+    stderr,
+  });
+
+  assert.equal(exitCode, 1);
+  assert.equal(stdout.toString(), "");
+  assert.match(stderr.toString(), /requires <task-id>/);
 });
 
 test("agentrail task resolve-blocker preserves base URL path prefixes", async (t) => {

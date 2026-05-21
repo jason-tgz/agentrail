@@ -123,7 +123,7 @@ const INFRASTRUCTURE_FAILURE_REASONS = new Set([
 
 const INFRASTRUCTURE_FAILURE_SUMMARY_PATTERNS = [
   /\bAgentRail reclaimed stale (?:starting|running) managed run\b/iu,
-  /\bRunner did not write a valid handoff file\b/iu,
+  /\bRunner did not write a valid (?:result|handoff) file\b/iu,
   /\bRunner handoff .* did not provide a commitSha\b/iu,
   /\brunner execution failed\b/iu,
 ];
@@ -693,7 +693,7 @@ export class AgentRunStore {
             handoff,
           },
         ],
-        reportedHandoff: handoffWasProvided ? handoff : existing.reportedHandoff,
+        reportedHandoff: handoffWasProvided ? handoff : report.status === "blocked" ? null : existing.reportedHandoff,
         updatedAt: timestamp,
       });
       if (!updated) {

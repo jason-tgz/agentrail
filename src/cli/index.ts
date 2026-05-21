@@ -18,7 +18,7 @@ import { runProviderCommand } from "./provider-management.ts";
 import { detectRepoContext } from "./repo-detection.ts";
 import { buildInitCommand, createSetupConfig, normalizeRoutingFallbackBehavior, validateSafeDefaults, type DetectedRepoContext, type SetupConfig } from "./setup-config.ts";
 import { writeSetupFiles, type WriteSetupFilesResult } from "./setup-files.ts";
-import { runTaskResolveBlocker } from "./task-blocker.ts";
+import { runTaskResolveBlocker, runTaskResume } from "./task-blocker.ts";
 import { runTaskSourceRepair } from "./task-source-repair.ts";
 import { runTelemetryCommand } from "./telemetry-management.ts";
 import {
@@ -207,6 +207,14 @@ export async function runCli(argv: string[], options: RunCliOptions = {}): Promi
 
     if (command === "task" && args[0] === "resolve-blocker") {
       return await runTaskResolveBlocker(args.slice(1), {
+        cwd,
+        stdout,
+        stderr,
+      });
+    }
+
+    if (command === "task" && args[0] === "resume") {
+      return await runTaskResume(args.slice(1), {
         cwd,
         stdout,
         stderr,
@@ -778,6 +786,7 @@ function writeUsage(output: Writer) {
     "  agentrail agent report --status <progress|blocked|completed> --summary <text>",
     "  agentrail agent status [--agent-id <id>] [--json]",
     "  agentrail task source repair --task-id <tsk_...> --file <json> [flags]",
+    "  agentrail task resume <tsk_...> [--summary <text>] [flags]",
     "  agentrail task resolve-blocker --task-id <tsk_...> --resolution-summary <text> [flags]",
     "",
     "Flags:",

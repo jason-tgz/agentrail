@@ -13,11 +13,11 @@ test("Vercel rewrites /docs to Mintlify's hosted /docs subpath", () => {
   assert.deepEqual(vercelConfig.rewrites, [
     {
       source: "/docs",
-      destination: "https://agentrail.mintlify.dev/docs",
+      destination: "https://agentrail-ca166693.mintlify.dev/docs",
     },
     {
       source: "/docs/:match*",
-      destination: "https://agentrail.mintlify.dev/docs/:match*",
+      destination: "https://agentrail-ca166693.mintlify.dev/docs/:match*",
     },
   ]);
 });

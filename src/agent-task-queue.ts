@@ -5,6 +5,7 @@ import type { TaskEventStore } from "./task-event-store.ts";
 import { getLatestTaskSubmission } from "./task-source-resolution.ts";
 import { mergeTaskSource, validateTaskSourceRepairRequest, type TaskSourceRepairRequest } from "./task-source-repair.ts";
 import { logNarrative } from "./structured-logger.ts";
+import { formatBlockedTaskUserAction } from "./blocked-task-message.ts";
 import type { RepoTaskSource } from "./task-source.ts";
 import { normalizeCodeReviewPolicy } from "./code-review-policy.ts";
 import type {
@@ -526,6 +527,16 @@ export class AgentTaskQueue {
       ...(telemetryProvider ? { provider: telemetryProvider } : {}),
       failureCategory: blockerFailureCategoryForTelemetry(reason),
       outcome: "awaiting_user",
+    });
+    logNarrative({
+      title: "Task Awaiting User",
+      message: formatBlockedTaskUserAction(updated, { style: "inline" }),
+      operation: "task_awaiting_user",
+      taskId,
+      details: {
+        sourceRunId,
+        sourceAgentId: resolvedSourceAgentId,
+      },
     });
     this.store.setIdempotencyEntry(key, { fingerprint, response: structuredClone(response) });
     return response;

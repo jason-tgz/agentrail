@@ -62,7 +62,7 @@ export function describeManagedRunAction(action: string): ManagedRunContextActio
   if (action === "submit") {
     return {
       id: "submit",
-      label: "Finish the code change, commit locally, write the handoff file, then report completion.",
+      label: "Finish the code change, leave worktree changes in place, write the result file, then report completion.",
     };
   }
   if (action === "fix") {

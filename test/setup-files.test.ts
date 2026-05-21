@@ -120,12 +120,12 @@ test("writeSetupFiles creates local setup files without agent secrets", async (t
   assert.match(doNotEditLine, /CLAUDE\.md/);
   assert.match(doNotEditLine, /\.agentrail\/\*/);
 
-  // Reporting commands and handoff recovery.
+  // Reporting commands and result-file recovery.
   assert.match(recipe, /agentrail agent report --status progress --summary "short update"/);
-  assert.match(recipe, /agentrail agent report\s+--status\s+completed\s+--summary\s+(["'])short completion summary\1\s+--handoff-file\s+(["'])\$AGENTRAIL_HANDOFF_PATH\2/);
-  assert.match(recipe, /recover if the report command fails/);
-  assert.match(recipe, /`target: "agentrail"`/);
-  assert.match(recipe, /`target: "user"`/);
+  assert.match(recipe, /agentrail agent report\s+--status\s+completed\s+--result-file\s+(["'])\$AGENTRAIL_RESULT_PATH\1/);
+  assert.match(recipe, /agentrail agent report\s+--status\s+blocked\s+--result-file\s+(["'])\$AGENTRAIL_RESULT_PATH\1/);
+  assert.match(recipe, /Completed: `\{"version":1,"status":"completed"/);
+  assert.match(recipe, /Blocked: `\{"version":1,"status":"blocked"/);
 
   // Safety rules.
   assert.match(recipe, /Do not expose secrets in logs, prompts, commits, or final summaries\./);
