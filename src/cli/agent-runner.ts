@@ -56,6 +56,7 @@ interface AgentEnvValues {
   AGENTRAIL_MAX_CONCURRENT_TASKS?: string;
   AGENTRAIL_REPO_ALLOWLIST?: string;
   AGENTRAIL_AGENT_RECIPE_PATH?: string;
+  AGENTRAIL_RESULT_PATH?: string;
   AGENTRAIL_HANDOFF_PATH?: string;
   AGENTRAIL_RUN_REPORT_PATH?: string;
   AGENTRAIL_RUN_CONTEXT_PATH?: string;
@@ -831,8 +832,8 @@ async function executeSingleTaskRun({
   const runnerMailboxDir = path.join(worktreePath, RUNNER_MAILBOX_DIRNAME);
   const promptPath = path.join(runDir, "prompt.md");
   const logPath = path.join(runDir, "runner.log");
-  const handoffPath = path.join(runDir, "handoff.json");
-  const runnerHandoffPath = path.join(runnerMailboxDir, "handoff.json");
+  const handoffPath = path.join(runDir, "result.json");
+  const runnerHandoffPath = path.join(runnerMailboxDir, "result.json");
   const managedRecipePath = path.join(runDir, "agent-recipes.md");
   const reportPath = path.join(runDir, "reports.jsonl");
   const runnerReportPath = path.join(runnerMailboxDir, "reports.jsonl");
@@ -881,6 +882,7 @@ async function executeSingleTaskRun({
       AGENTRAIL_HOME: homePath,
       AGENTRAIL_TASK_ID: task.id,
       AGENTRAIL_TASK_IDENTIFIER: task.identifier,
+      AGENTRAIL_RESULT_PATH: runnerHandoffPath,
       AGENTRAIL_HANDOFF_PATH: runnerHandoffPath,
       AGENTRAIL_RUN_REPORT_PATH: runnerReportPath,
     },
@@ -934,6 +936,9 @@ async function executeSingleTaskRun({
       baseBranch: task.source?.baseBranch ?? repo.defaultBranch,
     });
     await prepareRunnerMailbox({ worktreePath, runnerMailboxDir });
+    await writeFile(runnerHandoffPath, `${JSON.stringify(defaultManagedRunResultTemplate(), null, 2)}\n`, {
+      encoding: "utf8",
+    });
 
     const running = runStore.updateRun(runId, {
       status: "running",
@@ -1300,6 +1305,17 @@ async function writeManagedRunContextSnapshot({
   task: TaskDetail;
 }): Promise<void> {
   await writeFile(contextPath, `${JSON.stringify(buildManagedRunContextEnvelope({ run, taskBody: task }), null, 2)}\n`, "utf8");
+}
+
+function defaultManagedRunResultTemplate(): Record<string, unknown> {
+  return {
+    version: 1,
+    status: "completed",
+    summary: "",
+    checks: [],
+    artifacts: [],
+    blocker: null,
+  };
 }
 
 async function prepareRunnerMailbox({
@@ -1794,6 +1810,37 @@ async function validateRunnerHandoff(value: unknown, worktreePath: string): Prom
   }
   if (value.version !== 1) {
     throw new Error("Runner handoff version must be 1.");
+  }
+  if (value.status === "completed") {
+    if (typeof value.summary !== "string" || value.summary.trim().length === 0) {
+      throw new Error("Runner did not write a valid handoff file: completed result summary must be a non-empty string.");
+    }
+    const commitSha = optionalString(value.commitSha, "commitSha");
+    if (commitSha) {
+      await assertCommitReachable(worktreePath, commitSha);
+    }
+    return {
+      version: 1,
+      target: "agentrail",
+      summary: value.summary,
+      commitSha: commitSha ?? null,
+      checks: Array.isArray(value.checks) ? value.checks : [],
+      artifacts: Array.isArray(value.artifacts) ? value.artifacts : [],
+      pullRequest: isRecord(value.pullRequest) ? value.pullRequest : null,
+    };
+  }
+  if (value.status === "blocked") {
+    if (!isRecord(value.blocker)) {
+      throw new Error("Runner handoff field `blocker` must be an object.");
+    }
+    return {
+      version: 1,
+      target: "user",
+      summary: requiredString(value.summary, "summary"),
+      reason: requiredString(value.blocker.reason, "blocker.reason"),
+      actionRequired: requiredString(value.blocker.actionRequired, "blocker.actionRequired"),
+      resumeInstructions: requiredString(value.blocker.resumeInstructions, "blocker.resumeInstructions"),
+    };
   }
   if (value.target === "user") {
     return {

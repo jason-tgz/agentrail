@@ -174,6 +174,7 @@ test("agent run --once starts assigned work, records the run, and writes markdow
         assert.equal(env.CIRCLECI_TOKEN, undefined);
         assert.equal(env.LINEAR_API_KEY, undefined);
         assert.equal(env.AGENTRAIL_AGENT_ID, "agt_runner");
+        assert.equal(env.AGENTRAIL_RESULT_PATH, handoffPath);
         assert.equal(env.AGENTRAIL_HANDOFF_PATH, handoffPath);
         assert.match(env.AGENTRAIL_RUN_ID ?? "", /^run_/u);
         assert.match(env.AGENTRAIL_RUN_CONTEXT_TOKEN ?? "", /^arrun_/u);
@@ -193,14 +194,27 @@ test("agent run --once starts assigned work, records the run, and writes markdow
         assert.doesNotMatch(recipeText, /GET \/tasks\/\{taskId\}\/review-feedback/);
         assert.doesNotMatch(prompt, /GET \/tasks\/mine/);
         assert.ok(handoffPath, "handoffPath must be defined");
+        assert.equal(handoffPath.endsWith("/.agentrail-run/result.json"), true);
+        assert.deepEqual(JSON.parse(await readFile(handoffPath, "utf8")), {
+          version: 1,
+          status: "completed",
+          summary: "",
+          checks: [],
+          artifacts: [],
+          blocker: null,
+        });
         await writeFile(logPath, prompt, "utf8");
         await writeFile(path.join(worktreePath, "README.md"), "runner completed\n", "utf8");
         const commitSha = commitAll(worktreePath, "runner change");
-        await writeAgentRailHandoff(handoffPath, {
-          target: "agentrail",
+        await writeFile(handoffPath, `${JSON.stringify({
+          version: 1,
+          status: "completed",
           summary: "Runner completed in test.",
+          checks: [],
+          artifacts: [],
+          blocker: null,
           commitSha,
-        });
+        }, null, 2)}\n`, "utf8");
         return {
           status: "succeeded",
           exitCode: 0,
