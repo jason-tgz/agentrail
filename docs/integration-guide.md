@@ -169,6 +169,16 @@ agent credentials, routing, and provider state. The default path is:
    `init` did not already do it interactively.
 4. Finish with `agentrail doctor`.
 
+Track A enables anonymous product telemetry by default during setup. It uses an
+anonymous install ID. AgentRail does not send source code, issue text, prompts,
+logs, env vars, secrets, tokens, diffs, or raw provider payloads.
+
+```bash
+agentrail telemetry status
+agentrail telemetry off
+agentrail telemetry on
+```
+
 The copy-paste version of that flow lives in the
 [five-minute quick start](./quick-start.md). Raw lifecycle curls are developer
 reference material after doctor passes.

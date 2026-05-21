@@ -159,6 +159,10 @@ function renderSetupReadme(config: SetupConfig): string {
     "- Managed local runs use stale-run reclaim and restart-loop protection; repeated runner infrastructure failures are paused for user action instead of retried forever.",
     "- `agentrail doctor` reports whether the selected local runner can enforce this policy.",
     "",
+    "## Telemetry",
+    "",
+    ...renderTelemetryReadmeLines(config),
+    "",
     "## Next Steps",
     "",
     "1. Run `agentrail agent create` to choose a runner, choose permissions, and create another local agent.",
@@ -175,6 +179,24 @@ function renderSetupReadme(config: SetupConfig): string {
     `7. For automation or CI, you can still reproduce this setup non-interactively with: \`${renderPortableInitCommand(config)}\`.`,
     "",
   ].join("\n");
+}
+
+function renderTelemetryReadmeLines(config: SetupConfig): string[] {
+  const privacyLine = "- AgentRail never sends source code, issue text, prompts, logs, env vars, secrets, tokens, diffs, or raw provider payloads.";
+  const commandLine = "- Use `agentrail telemetry status`, `agentrail telemetry off`, and `agentrail telemetry on` to check or change this setting.";
+  if (config.telemetry.enabled) {
+    return [
+      "- Telemetry: enabled. AgentRail sends anonymous product telemetry to improve setup and agent reliability.",
+      privacyLine,
+      commandLine,
+    ];
+  }
+
+  return [
+    "- Telemetry is disabled. Re-enable it with `agentrail telemetry on`.",
+    privacyLine,
+    commandLine,
+  ];
 }
 
 function renderDefaultRecipe(): string {
@@ -232,6 +254,9 @@ function renderPortableInitCommand(config: SetupConfig): string {
 
   if (config.exports.markdown.enabled) {
     parts.push("--markdown-export");
+  }
+  if (config.telemetry.enabled === false) {
+    parts.push("--no-telemetry");
   }
   if (config.runnerPolicy.preset !== "strict") {
     parts.push(`--runner-policy ${config.runnerPolicy.preset.replace(/_/gu, "-")}`);

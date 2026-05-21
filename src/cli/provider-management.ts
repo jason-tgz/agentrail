@@ -8,6 +8,14 @@ import {
   resolveAgentRailHome,
   type SetupConfigLike,
 } from "./agentrail-home.ts";
+import {
+  captureCliTelemetry,
+  createCliTelemetry,
+  safeTelemetryDeliveryMode,
+  safeTelemetryFailureCategory,
+  safeTelemetryProvider,
+  type CliTelemetryHook,
+} from "./telemetry-hook.ts";
 import { createPromptSession, type PromptSession } from "./prompt.ts";
 import {
   buildGitHubWebhookUrl,
@@ -22,6 +30,8 @@ import {
   type ProviderReadinessReport,
 } from "./provider-readiness.ts";
 import { describeCodeReviewPolicy, normalizeCodeReviewPolicy, type CodeReviewPolicy } from "../code-review-policy.ts";
+import type { TelemetryFailureCategory, TelemetryProperties } from "../telemetry.ts";
+import { isReservedTelemetryEnvName } from "../telemetry-env.ts";
 
 interface Writer {
   write(chunk: string | Uint8Array): boolean;
@@ -71,6 +81,7 @@ export async function runProviderCommand(argv: string[], {
   stderr,
   createPrompt,
   fetch: fetchImpl,
+  telemetry: injectedTelemetry,
 }: {
   cwd: string;
   stdinIsTTY: boolean;
@@ -79,6 +90,7 @@ export async function runProviderCommand(argv: string[], {
   stderr: Writer;
   createPrompt?: () => PromptSession;
   fetch?: typeof globalThis.fetch;
+  telemetry?: CliTelemetryHook;
 }): Promise<number> {
   const [subcommand, maybeProvider, ...rest] = argv;
   const homePath = resolveAgentRailHome({ cwd, explicitHome: null });
@@ -136,19 +148,57 @@ export async function runProviderCommand(argv: string[], {
   if (subcommand === "connect") {
     const provider = parseProviderName(maybeProvider);
     const { flags, warnings } = parseProviderConnectFlags(rest);
+    const telemetryState: ProviderConnectTelemetryState = {
+      deliveryMode: flags.deliveryMode ?? configuredDeliveryModeForProvider(config, provider),
+    };
+    if (rejectReservedProviderSecretEnvNames({
+      ...resolveProviderSecretEnvNames({ provider, config, flags }),
+      includeWebhookSecretEnv: true,
+      telemetryState,
+      stderr,
+    })) {
+      return 1;
+    }
+
+    const telemetry = createCliTelemetry(config, injectedTelemetry);
+    await captureCliTelemetry(
+      telemetry,
+      "provider_connect_started",
+      providerConnectTelemetryProperties(provider, telemetryState.deliveryMode),
+    );
     const interactive = stdinIsTTY && stdoutIsTTY;
     const prompt = interactive ? (createPrompt ?? (() => createPromptSession()))() : null;
+    let exitCode = 1;
     try {
       for (const warning of warnings) {
         stderr.write(`${warning}\n`);
       }
       if (provider === "github") {
-        return await connectGitHub({ homePath, config, flags, prompt, stdout, stderr, fetch: fetchImpl ?? globalThis.fetch });
+        exitCode = await connectGitHub({ homePath, config, flags, prompt, stdout, stderr, fetch: fetchImpl ?? globalThis.fetch, telemetryState });
+      } else if (provider === "linear") {
+        exitCode = await connectLinear({ homePath, config, flags, prompt, stdout, stderr, fetch: fetchImpl ?? globalThis.fetch, telemetryState });
+      } else {
+        exitCode = await connectCircleCI({ homePath, config, flags, prompt, stdout, stderr, fetch: fetchImpl ?? globalThis.fetch, telemetryState });
       }
-      if (provider === "linear") {
-        return await connectLinear({ homePath, config, flags, prompt, stdout, stderr, fetch: fetchImpl ?? globalThis.fetch });
+      if (exitCode === 0) {
+        await captureCliTelemetry(telemetry, "provider_connect_completed", {
+          ...providerConnectTelemetryProperties(provider, telemetryState.deliveryMode),
+          outcome: "ready",
+        });
+      } else {
+        await captureCliTelemetry(telemetry, "provider_connect_blocked", {
+          ...providerConnectTelemetryProperties(provider, telemetryState.deliveryMode),
+          failureCategory: safeTelemetryFailureCategory(telemetryState.failureCategory),
+        });
       }
-      return await connectCircleCI({ homePath, config, flags, prompt, stdout, stderr, fetch: fetchImpl ?? globalThis.fetch });
+      return exitCode;
+    } catch (error) {
+      markProviderConnectFailure(telemetryState, error);
+      await captureCliTelemetry(telemetry, "provider_connect_blocked", {
+        ...providerConnectTelemetryProperties(provider, telemetryState.deliveryMode),
+        failureCategory: safeTelemetryFailureCategory(telemetryState.failureCategory),
+      });
+      throw error;
     } finally {
       await prompt?.close();
     }
@@ -166,6 +216,7 @@ async function connectGitHub({
   stdout,
   stderr,
   fetch,
+  telemetryState,
 }: {
   homePath: string;
   config: SetupConfigLike;
@@ -174,6 +225,7 @@ async function connectGitHub({
   stdout: Writer;
   stderr: Writer;
   fetch: typeof globalThis.fetch;
+  telemetryState: ProviderConnectTelemetryState;
 }): Promise<number> {
   const currentEnv = config.providers?.github?.tokenEnv ?? "GITHUB_TOKEN";
   const currentWebhookEnv = config.providers?.github?.webhookSecretEnv ?? "GITHUB_WEBHOOK_SECRET";
@@ -191,6 +243,17 @@ async function connectGitHub({
     webhookHint: "Receive GitHub issue and workflow events in real time.",
   });
   if (!deliveryMode) {
+    markProviderConnectFailure(telemetryState, "delivery mode selection failed");
+    return 1;
+  }
+  telemetryState.deliveryMode = deliveryMode;
+  if (rejectReservedProviderSecretEnvNames({
+    tokenEnvName,
+    webhookSecretEnvName,
+    includeWebhookSecretEnv: deliveryMode === "webhook" || flags.webhookSecretEnv !== undefined,
+    telemetryState,
+    stderr,
+  })) {
     return 1;
   }
 
@@ -210,9 +273,11 @@ async function connectGitHub({
     ? await prompt.secret({ message: `Paste your GitHub Personal Access Token (${tokenEnvName})` })
     : process.env[tokenEnvName];
   if (!tokenValue) {
-    stderr.write(prompt
+    const message = prompt
       ? "GitHub Personal Access Token is required to connect GitHub.\n"
-      : `Missing ${tokenEnvName} in this shell. Export it first, then run \`agentrail provider connect github\` again.\n`);
+      : `Missing ${tokenEnvName} in this shell. Export it first, then run \`agentrail provider connect github\` again.\n`;
+    markProviderConnectFailure(telemetryState, message);
+    stderr.write(message);
     return 1;
   }
   const webhookSecretValue = deliveryMode === "webhook"
@@ -221,9 +286,11 @@ async function connectGitHub({
       : process.env[webhookSecretEnvName])
     : null;
   if (deliveryMode === "webhook" && !webhookSecretValue) {
-    stderr.write(prompt
+    const message = prompt
       ? "GitHub webhook secret is required in webhook mode.\n"
-      : `Missing ${webhookSecretEnvName} in this shell. Export it first, then run \`agentrail provider connect github --delivery-mode webhook\` again.\n`);
+      : `Missing ${webhookSecretEnvName} in this shell. Export it first, then run \`agentrail provider connect github --delivery-mode webhook\` again.\n`;
+    markProviderConnectFailure(telemetryState, message);
+    stderr.write(message);
     return 1;
   }
   const pollIntervalMs = await resolvePollIntervalMs({
@@ -247,6 +314,7 @@ async function connectGitHub({
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    markProviderConnectFailure(telemetryState, message);
     if (spinner) {
       spinner.error(message);
     } else {
@@ -261,6 +329,7 @@ async function connectGitHub({
     const repos = configuredGitHubRepoSlugs(config.repos ?? []);
     if (repos.length === 0) {
       const message = "GitHub webhook registration requires at least one configured GitHub repository.";
+      markProviderConnectFailure(telemetryState, message);
       if (spinner) {
         spinner.error(message);
       } else {
@@ -282,6 +351,7 @@ async function connectGitHub({
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      markProviderConnectFailure(telemetryState, message);
       if (spinner) {
         spinner.error(message);
       } else {
@@ -325,6 +395,7 @@ async function connectGitHub({
     fetch,
   });
   if (!readiness.ok) {
+    markProviderConnectFailure(telemetryState, readiness.message);
     if (spinner) {
       spinner.error(readiness.message);
     } else {
@@ -354,6 +425,7 @@ async function connectCircleCI({
   stdout,
   stderr,
   fetch,
+  telemetryState,
 }: {
   homePath: string;
   config: SetupConfigLike;
@@ -362,6 +434,7 @@ async function connectCircleCI({
   stdout: Writer;
   stderr: Writer;
   fetch: typeof globalThis.fetch;
+  telemetryState: ProviderConnectTelemetryState;
 }): Promise<number> {
   const currentTokenEnv = config.providers?.circleci?.tokenEnv ?? "CIRCLECI_TOKEN";
   const currentWebhookEnv = config.providers?.circleci?.webhookSecretEnv ?? "CIRCLECI_WEBHOOK_SECRET";
@@ -379,6 +452,17 @@ async function connectCircleCI({
     webhookHint: "Receive CircleCI job and workflow events in real time.",
   });
   if (!deliveryMode) {
+    markProviderConnectFailure(telemetryState, "delivery mode selection failed");
+    return 1;
+  }
+  telemetryState.deliveryMode = deliveryMode;
+  if (rejectReservedProviderSecretEnvNames({
+    tokenEnvName,
+    webhookSecretEnvName,
+    includeWebhookSecretEnv: deliveryMode === "webhook" || flags.webhookSecretEnv !== undefined,
+    telemetryState,
+    stderr,
+  })) {
     return 1;
   }
   if (prompt) {
@@ -406,15 +490,19 @@ async function connectCircleCI({
       : process.env[webhookSecretEnvName])
     : null;
   if (!tokenValue) {
-    stderr.write(prompt
+    const message = prompt
       ? "CircleCI token is required to connect CircleCI.\n"
-      : `Missing ${tokenEnvName} in this shell. Export it first, then run \`agentrail provider connect circleci\` again.\n`);
+      : `Missing ${tokenEnvName} in this shell. Export it first, then run \`agentrail provider connect circleci\` again.\n`;
+    markProviderConnectFailure(telemetryState, message);
+    stderr.write(message);
     return 1;
   }
   if (deliveryMode === "webhook" && !webhookSecretValue) {
-    stderr.write(prompt
+    const message = prompt
       ? "CircleCI webhook secret is required in webhook mode.\n"
-      : `Missing ${webhookSecretEnvName} in this shell. Export it first, then run \`agentrail provider connect circleci --delivery-mode webhook\` again.\n`);
+      : `Missing ${webhookSecretEnvName} in this shell. Export it first, then run \`agentrail provider connect circleci --delivery-mode webhook\` again.\n`;
+    markProviderConnectFailure(telemetryState, message);
+    stderr.write(message);
     return 1;
   }
   let circleCiProjectSlugs: Map<string, string>;
@@ -426,11 +514,14 @@ async function connectCircleCI({
       stderr,
     });
     if (!resolved) {
+      markProviderConnectFailure(telemetryState, "CircleCI project slug is missing.");
       return 1;
     }
     circleCiProjectSlugs = resolved;
   } catch (error) {
-    stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
+    const message = error instanceof Error ? error.message : String(error);
+    markProviderConnectFailure(telemetryState, message);
+    stderr.write(`${message}\n`);
     return 1;
   }
   const pollIntervalMs = await resolvePollIntervalMs({
@@ -451,6 +542,7 @@ async function connectCircleCI({
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    markProviderConnectFailure(telemetryState, message);
     if (spinner) {
       spinner.error(message);
     } else {
@@ -493,6 +585,7 @@ async function connectCircleCI({
     fetch,
   });
   if (!readiness.ok) {
+    markProviderConnectFailure(telemetryState, readiness.message);
     if (spinner) {
       spinner.error(readiness.message);
     } else {
@@ -522,6 +615,7 @@ async function connectLinear({
   stdout,
   stderr,
   fetch,
+  telemetryState,
 }: {
   homePath: string;
   config: SetupConfigLike;
@@ -530,6 +624,7 @@ async function connectLinear({
   stdout: Writer;
   stderr: Writer;
   fetch: typeof globalThis.fetch;
+  telemetryState: ProviderConnectTelemetryState;
 }): Promise<number> {
   const currentTokenEnv = config.providers?.linear?.tokenEnv ?? "LINEAR_API_KEY";
   const currentWebhookEnv = config.providers?.linear?.webhookSecretEnv ?? "LINEAR_WEBHOOK_SECRET";
@@ -550,6 +645,17 @@ async function connectLinear({
     webhookHint: "Receive Linear issue and comment events in real time.",
   });
   if (!deliveryMode) {
+    markProviderConnectFailure(telemetryState, "delivery mode selection failed");
+    return 1;
+  }
+  telemetryState.deliveryMode = deliveryMode;
+  if (rejectReservedProviderSecretEnvNames({
+    tokenEnvName,
+    webhookSecretEnvName,
+    includeWebhookSecretEnv: deliveryMode === "webhook" || flags.webhookSecretEnv !== undefined,
+    telemetryState,
+    stderr,
+  })) {
     return 1;
   }
 
@@ -572,9 +678,11 @@ async function connectLinear({
     : process.env[tokenEnvName];
 
   if (!tokenValue) {
-    stderr.write(prompt
+    const message = prompt
       ? "Linear API key is required to connect Linear.\n"
-      : `Missing ${tokenEnvName} in this shell. Export it first, then run \`agentrail provider connect linear\` again.\n`);
+      : `Missing ${tokenEnvName} in this shell. Export it first, then run \`agentrail provider connect linear\` again.\n`;
+    markProviderConnectFailure(telemetryState, message);
+    stderr.write(message);
     return 1;
   }
   const webhookSecretValue = deliveryMode === "webhook"
@@ -585,9 +693,11 @@ async function connectLinear({
       : process.env[webhookSecretEnvName])
     : null;
   if (deliveryMode === "webhook" && !webhookSecretValue) {
-    stderr.write(prompt
+    const message = prompt
       ? "Linear webhook secret is required in webhook mode.\n"
-      : `Missing ${webhookSecretEnvName} in this shell. Export it first, then run \`agentrail provider connect linear --delivery-mode webhook\` again.\n`);
+      : `Missing ${webhookSecretEnvName} in this shell. Export it first, then run \`agentrail provider connect linear --delivery-mode webhook\` again.\n`;
+    markProviderConnectFailure(telemetryState, message);
+    stderr.write(message);
     return 1;
   }
   const resolvedPollIntervalMs = await resolvePollIntervalMs({
@@ -607,6 +717,7 @@ async function connectLinear({
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    markProviderConnectFailure(telemetryState, message);
     if (spinner) {
       spinner.error(message);
     } else {
@@ -643,6 +754,7 @@ async function connectLinear({
     fetch,
   });
   if (!readiness.ok) {
+    markProviderConnectFailure(telemetryState, readiness.message);
     if (spinner) {
       spinner.error(readiness.message);
     } else {
@@ -772,6 +884,118 @@ interface ProviderConnectFlags {
 interface ParsedProviderConnectFlags {
   flags: ProviderConnectFlags;
   warnings: string[];
+}
+
+interface ProviderConnectTelemetryState {
+  deliveryMode?: ProviderDeliveryMode;
+  failureCategory?: TelemetryFailureCategory;
+}
+
+function providerConnectTelemetryProperties(
+  provider: ProviderName,
+  deliveryMode: ProviderDeliveryMode | undefined,
+): TelemetryProperties {
+  return {
+    provider: safeTelemetryProvider(provider),
+    ...(safeTelemetryDeliveryMode(deliveryMode) ? { deliveryMode: safeTelemetryDeliveryMode(deliveryMode) } : {}),
+  };
+}
+
+function markProviderConnectFailure(
+  telemetryState: ProviderConnectTelemetryState,
+  reason: unknown,
+): void {
+  telemetryState.failureCategory = classifyProviderConnectFailure(reason);
+}
+
+function classifyProviderConnectFailure(reason: unknown): TelemetryFailureCategory {
+  const text = String(reason instanceof Error ? reason.message : reason ?? "").toLowerCase();
+  if (/\bwebhook\b/u.test(text)) {
+    return "missing_webhook";
+  }
+  if (/\b(permission|permissions|scope|scopes)\b/u.test(text)) {
+    return "missing_permission";
+  }
+  if (/\b(workflow|workflows|circleci config|pipeline definition|pipeline definitions)\b/u.test(text)) {
+    return "missing_ci_config";
+  }
+  if (/\b(auth|token|api key|personal access token|credential|credentials|unauthorized|forbidden|401|403)\b/u.test(text)) {
+    return "auth_failed";
+  }
+  if (/\b(project slug|project slugs)\b/u.test(text)) {
+    return "missing_ci_config";
+  }
+  if (/\b(unreachable|fetch|network|timeout|timed out|econnrefused|enotfound)\b/u.test(text)) {
+    return "provider_unreachable";
+  }
+  return "unknown";
+}
+
+function rejectReservedProviderSecretEnvNames({
+  tokenEnvName,
+  webhookSecretEnvName,
+  includeWebhookSecretEnv,
+  telemetryState,
+  stderr,
+}: {
+  tokenEnvName: string;
+  webhookSecretEnvName: string;
+  includeWebhookSecretEnv: boolean;
+  telemetryState: ProviderConnectTelemetryState;
+  stderr: Writer;
+}): boolean {
+  const reserved = [
+    { flag: "--token-env", name: tokenEnvName },
+    ...(includeWebhookSecretEnv ? [{ flag: "--webhook-secret-env", name: webhookSecretEnvName }] : []),
+  ].find(({ name }) => isReservedTelemetryEnvName(name));
+  if (!reserved) {
+    return false;
+  }
+
+  const message = `${reserved.flag} ${reserved.name} is reserved for AgentRail telemetry. Use a provider-specific environment variable name like GITHUB_TOKEN, CIRCLECI_TOKEN, or LINEAR_API_KEY.\n`;
+  markProviderConnectFailure(telemetryState, message);
+  stderr.write(message);
+  return true;
+}
+
+function resolveProviderSecretEnvNames({
+  provider,
+  config,
+  flags,
+}: {
+  provider: ProviderName;
+  config: SetupConfigLike;
+  flags: ProviderConnectFlags;
+}): { tokenEnvName: string; webhookSecretEnvName: string } {
+  if (provider === "github") {
+    return {
+      tokenEnvName: flags.tokenEnv ?? config.providers?.github?.tokenEnv ?? "GITHUB_TOKEN",
+      webhookSecretEnvName: flags.webhookSecretEnv ?? config.providers?.github?.webhookSecretEnv ?? "GITHUB_WEBHOOK_SECRET",
+    };
+  }
+  if (provider === "circleci") {
+    return {
+      tokenEnvName: flags.tokenEnv ?? config.providers?.circleci?.tokenEnv ?? "CIRCLECI_TOKEN",
+      webhookSecretEnvName: flags.webhookSecretEnv ?? config.providers?.circleci?.webhookSecretEnv ?? "CIRCLECI_WEBHOOK_SECRET",
+    };
+  }
+  return {
+    tokenEnvName: flags.tokenEnv ?? config.providers?.linear?.tokenEnv ?? "LINEAR_API_KEY",
+    webhookSecretEnvName: flags.webhookSecretEnv ?? config.providers?.linear?.webhookSecretEnv ?? "LINEAR_WEBHOOK_SECRET",
+  };
+}
+
+function configuredDeliveryModeForProvider(
+  config: SetupConfigLike,
+  provider: ProviderName,
+): ProviderDeliveryMode {
+  if (provider === "github") {
+    return normalizeDeliveryMode(config.providers?.github?.deliveryMode, "polling");
+  }
+  if (provider === "circleci") {
+    return normalizeDeliveryMode(config.providers?.circleci?.deliveryMode, "polling");
+  }
+  return normalizeDeliveryMode(config.providers?.linear?.deliveryMode ?? config.providers?.linear?.syncMode, "polling");
 }
 
 function parseProviderConnectFlags(argv: string[]): ParsedProviderConnectFlags {

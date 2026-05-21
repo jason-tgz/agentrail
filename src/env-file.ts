@@ -31,13 +31,19 @@ export function parseSimpleEnv(content: string): Record<string, string> {
  * values are preserved by default; pass `{ overwrite: true }` to replace
  * them with values from the file. Missing files are ignored.
  */
-export function loadEnvFile(filePath: string, options: { overwrite?: boolean } = {}): void {
+export function loadEnvFile(
+  filePath: string,
+  options: { overwrite?: boolean; allowKey?: (key: string) => boolean } = {},
+): void {
   const content = readFileIfExists(filePath);
   if (!content) return;
 
-  const { overwrite = false } = options;
+  const { overwrite = false, allowKey } = options;
   const values = parseSimpleEnv(content);
   for (const [key, value] of Object.entries(values)) {
+    if (allowKey && !allowKey(key)) {
+      continue;
+    }
     if (overwrite || process.env[key] === undefined) {
       process.env[key] = value;
     }

@@ -101,6 +101,13 @@ test("writeSetupFiles creates local setup files without agent secrets", async (t
   assert.match(readme, /AgentRail strips broad provider credentials/i);
   assert.match(readme, /runner can enforce this policy/i);
   assert.match(readme, /labels, repos, projects, and explicit rules only/i);
+  assert.match(readme, /## Telemetry/);
+  assert.match(readme, /Telemetry: enabled/);
+  assert.match(readme, /anonymous product telemetry to improve setup and agent reliability/i);
+  assert.match(readme, /never sends source code, issue text, prompts, logs, env vars, secrets, tokens, diffs, or raw provider payloads/i);
+  assert.match(readme, /agentrail telemetry status/);
+  assert.match(readme, /agentrail telemetry off/);
+  assert.match(readme, /agentrail telemetry on/);
   assert.match(readme, /AgentRail can connect more repos later with `agentrail repo add`/i);
   assert.match(readme, /--repo "\$PWD"/);
   assert.doesNotMatch(readme, /task sources/i);
@@ -160,6 +167,42 @@ test("writeSetupFiles documents ai-assisted routing", async (t) => {
   assert.match(readme, /retries when agents are created or updated/i);
   assert.match(readme, /Local AI routing classifier timeout: 180 seconds/i);
   assert.match(readme, /up to 600 seconds/i);
+});
+
+test("writeSetupFiles preserves telemetry opt-out in README reproduction command", async (t) => {
+  const repoRoot = await mkdtemp(path.join(os.tmpdir(), "agentrail-setup-telemetry-"));
+  const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-telemetry-"));
+  const detectedRepo: DetectedRepoContext = {
+    repoPath: repoRoot,
+    remoteSlug: "oxnw/agentrail",
+    defaultBranch: "main",
+    gitIgnoreHasAgentrail: true,
+  };
+
+  t.after(async () => {
+    await rm(repoRoot, { recursive: true, force: true });
+    await rm(homePath, { recursive: true, force: true });
+  });
+
+  const config = createSetupConfig({
+    cwd: repoRoot,
+    detectedRepo,
+    interactionMode: "interactive",
+    acceptedDefaults: false,
+    telemetryEnabled: false,
+  });
+
+  await writeSetupFiles({ homePath, config });
+  const readme = await readFile(path.join(homePath, "README.md"), "utf8");
+
+  assert.match(readme, /--no-telemetry/);
+  assert.match(readme, /## Telemetry/);
+  assert.doesNotMatch(readme, /Telemetry: disabled/);
+  assert.match(readme, /telemetry is disabled/i);
+  assert.match(readme, /agentrail telemetry status/);
+  assert.match(readme, /agentrail telemetry off/);
+  assert.match(readme, /agentrail telemetry on/);
+  assert.match(readme, /never sends source code, issue text, prompts, logs, env vars, secrets, tokens, diffs, or raw provider payloads/i);
 });
 
 function escapeForRegExp(value: string): string {

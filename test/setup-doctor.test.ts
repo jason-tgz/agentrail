@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer as createHttpServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -138,6 +140,7 @@ test("agentrail doctor honors an explicit --env-file over the shared current-age
   const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
   const stdout = createMemoryWriter();
   const stderr = createMemoryWriter();
+  const telemetryEvents: Array<{ event: string; properties: unknown }> = [];
   const previousSetupApiKey = process.env.AGENTRAIL_SETUP_API_KEY;
   const previousHome = process.env.AGENTRAIL_HOME;
   let harness: SetupDoctorHarness | null = null;
@@ -202,6 +205,11 @@ test("agentrail doctor honors an explicit --env-file over the shared current-age
     stdoutIsTTY: false,
     stdout,
     stderr,
+    telemetry: {
+      capture(event, properties) {
+        telemetryEvents.push({ event, properties });
+      },
+    },
   });
 
   assert.equal(exitCode, 0, stderr.toString());
@@ -209,6 +217,118 @@ test("agentrail doctor honors an explicit --env-file over the shared current-age
   assert.match(stdout.toString(), /PASS runner_policy/i);
   assert.match(stdout.toString(), /Runner policy for "codex"/i);
   assert.equal(stderr.toString(), "");
+  assert.deepEqual(telemetryEvents, [
+    {
+      event: "doctor_started",
+      properties: undefined,
+    },
+    {
+      event: "doctor_completed",
+      properties: {
+        outcome: "passed",
+      },
+    },
+  ]);
+  const serialized = JSON.stringify(telemetryEvents);
+  assert.doesNotMatch(serialized, /oxnw\/agentrail/);
+  assert.doesNotMatch(serialized, /agt_setup/);
+});
+
+test("agentrail doctor --config respects explicit telemetry opt-out on production path", async (t) => {
+  const repoRoot = await mkdtemp(path.join(os.tmpdir(), "agentrail-doctor-config-telemetry-"));
+  const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+  const telemetryBodies: string[] = [];
+  const telemetryServer = createHttpServer((request, response) => {
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      telemetryBodies.push(body);
+      response.writeHead(200, { "content-type": "application/json" }).end("{}");
+    });
+  });
+  telemetryServer.listen(0, "127.0.0.1");
+  await once(telemetryServer, "listening");
+  const telemetryAddress = telemetryServer.address();
+  assert.ok(telemetryAddress && typeof telemetryAddress !== "string");
+  const telemetryHost = `http://127.0.0.1:${telemetryAddress.port}`;
+  const envKeys = [
+    "AGENTRAIL_HOME",
+    "AGENTRAIL_BASE_URL",
+    "AGENTRAIL_API_KEY",
+    "AGENTRAIL_AGENT_ID",
+    "AGENTRAIL_REPO_ALLOWLIST",
+    "AGENTRAIL_OPERATOR_KEY",
+    "AGENTRAIL_SETUP_API_KEY",
+    "AGENTRAIL_OPERATOR_API_KEY",
+    "AGENTRAIL_ADMIN_API_KEY",
+    "AGENTRAIL_TELEMETRY_POSTHOG_KEY",
+    "AGENTRAIL_TELEMETRY_POSTHOG_HOST",
+    "AGENTRAIL_TELEMETRY_DISABLED",
+  ];
+  const previousEnv = new Map(envKeys.map((key) => [key, process.env[key]]));
+  t.after(async () => {
+    for (const key of envKeys) {
+      const value = previousEnv.get(key);
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(repoRoot, { recursive: true, force: true });
+    await rm(homePath, { recursive: true, force: true });
+    await new Promise<void>((resolve) => telemetryServer.close(() => resolve()));
+  });
+
+  process.env.AGENTRAIL_HOME = homePath;
+  process.env.AGENTRAIL_TELEMETRY_POSTHOG_KEY = "phc_doctor_config_test";
+  delete process.env.AGENTRAIL_BASE_URL;
+  delete process.env.AGENTRAIL_API_KEY;
+  delete process.env.AGENTRAIL_AGENT_ID;
+  delete process.env.AGENTRAIL_REPO_ALLOWLIST;
+  delete process.env.AGENTRAIL_OPERATOR_KEY;
+  delete process.env.AGENTRAIL_SETUP_API_KEY;
+  delete process.env.AGENTRAIL_OPERATOR_API_KEY;
+  delete process.env.AGENTRAIL_ADMIN_API_KEY;
+  delete process.env.AGENTRAIL_TELEMETRY_POSTHOG_HOST;
+  delete process.env.AGENTRAIL_TELEMETRY_DISABLED;
+
+  await mkdir(homePath, { recursive: true });
+  await writeFile(path.join(homePath, "config.json"), `${JSON.stringify({
+    telemetry: {
+      enabled: true,
+      installId: "inst_0123456789abcdef01234567",
+      provider: "posthog",
+      host: telemetryHost,
+    },
+  }, null, 2)}\n`, "utf8");
+  const explicitConfigPath = path.join(repoRoot, "explicit-doctor-config.json");
+  await writeFile(explicitConfigPath, `${JSON.stringify({
+    server: {
+      baseUrl: "http://127.0.0.1:1",
+    },
+    telemetry: {
+      enabled: false,
+      installId: "inst_abcdef0123456789abcdef01",
+      provider: "posthog",
+      host: telemetryHost,
+    },
+  }, null, 2)}\n`, "utf8");
+
+  const exitCode = await runCli(["doctor", "--config", path.relative(repoRoot, explicitConfigPath)], {
+    cwd: repoRoot,
+    stdinIsTTY: false,
+    stdoutIsTTY: false,
+    stdout,
+    stderr,
+  });
+
+  assert.equal(exitCode, 1);
+  assert.match(stderr.toString(), /AGENTRAIL_API_KEY, AGENTRAIL_AGENT_ID/u);
+  assert.equal(stdout.toString(), "");
+  assert.equal(telemetryBodies.length, 0);
 });
 
 test("agentrail doctor verifies AI routing can launch the configured local runner", async (t) => {

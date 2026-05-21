@@ -68,6 +68,21 @@ agentrail doctor
 `doctor` is the success gate. It checks the local API, agent credentials,
 profile/routing state, and whether the current agent can see assigned work.
 
+## Telemetry
+
+AgentRail sends anonymous product telemetry by default to improve setup,
+provider reliability, and agent lifecycle behavior. Telemetry goes to PostHog
+EU Cloud and uses an anonymous install ID.
+
+Telemetry does not send source code, issue text, PR diffs, prompts, terminal
+logs, environment variables, secrets, tokens, or raw provider payloads.
+
+```bash
+agentrail telemetry status
+agentrail telemetry off
+agentrail telemetry on
+```
+
 ## Connect Providers
 
 Provider connections are optional and can be added after `init`.

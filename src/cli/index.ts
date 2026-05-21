@@ -20,6 +20,14 @@ import { buildInitCommand, createSetupConfig, normalizeRoutingFallbackBehavior, 
 import { writeSetupFiles, type WriteSetupFilesResult } from "./setup-files.ts";
 import { runTaskResolveBlocker } from "./task-blocker.ts";
 import { runTaskSourceRepair } from "./task-source-repair.ts";
+import { runTelemetryCommand } from "./telemetry-management.ts";
+import {
+  captureCliTelemetry,
+  createCliTelemetry,
+  safeTelemetryProvider,
+  safeTelemetryRoutingMode,
+  type CliTelemetryHook,
+} from "./telemetry-hook.ts";
 import { normalizeCodeReviewPolicy } from "../code-review-policy.ts";
 import {
   acceptedDefaultsFromFlags,
@@ -27,6 +35,7 @@ import {
   runSetupWizard,
   type InitFlags,
 } from "./setup-wizard.ts";
+import type { TelemetryClient } from "../telemetry.ts";
 
 interface Writer {
   write(chunk: string | Uint8Array): boolean;
@@ -44,6 +53,7 @@ export interface RunCliOptions {
   eventFetch?: typeof globalThis.fetch;
   runContextFetch?: typeof globalThis.fetch;
   agentRunner?: AgentRunnerHooks;
+  telemetry?: CliTelemetryHook;
   writeSetupFiles?: (options: {
     homePath?: string;
     repoRoot?: string;
@@ -75,6 +85,7 @@ export async function runCli(argv: string[], options: RunCliOptions = {}): Promi
         cwd,
         stdout,
         stderr,
+        telemetry: options.telemetry,
       });
     }
 
@@ -99,6 +110,7 @@ export async function runCli(argv: string[], options: RunCliOptions = {}): Promi
         stderr,
         createPrompt: options.createPrompt,
         fetch: options.providerFetch,
+        telemetry: options.telemetry,
       });
     }
 
@@ -128,6 +140,10 @@ export async function runCli(argv: string[], options: RunCliOptions = {}): Promi
       });
     }
 
+    if (command === "telemetry") {
+      return await runTelemetryCommand(args, { cwd, stdout, stderr });
+    }
+
     if (command === "agent" && args[0] === "create") {
       return await runStandaloneAgentCreate(args.slice(1), {
         cwd,
@@ -137,6 +153,7 @@ export async function runCli(argv: string[], options: RunCliOptions = {}): Promi
         stderr,
         detectRepo,
         createPrompt: options.createPrompt,
+        telemetry: options.telemetry,
       });
     }
 
@@ -149,15 +166,18 @@ export async function runCli(argv: string[], options: RunCliOptions = {}): Promi
         stderr,
         detectRepoContext: detectRepo,
         createPrompt: options.createPrompt,
+        telemetry: options.telemetry,
       });
     }
 
     if (command === "agent" && args[0] === "run") {
+      const agentRunnerHooks = options.agentRunner ?? {};
       return await runAgentRun(args.slice(1), {
         cwd,
         stdout,
         stderr,
-        ...(options.agentRunner ?? {}),
+        ...agentRunnerHooks,
+        telemetry: agentRunnerHooks.telemetry ?? cliTelemetryAsClient(options.telemetry),
       });
     }
 
@@ -237,6 +257,7 @@ export async function runCli(argv: string[], options: RunCliOptions = {}): Promi
           providerFetch: options.providerFetch,
           detectRepo,
           writeFiles,
+          telemetry: options.telemetry,
         });
       } finally {
         await prompt.close();
@@ -287,6 +308,7 @@ export async function runCli(argv: string[], options: RunCliOptions = {}): Promi
       providerFetch: options.providerFetch,
       detectRepo,
       writeFiles,
+      telemetry: options.telemetry,
     });
   } catch (error) {
     if (error instanceof PromptCancelledError) {
@@ -299,6 +321,17 @@ export async function runCli(argv: string[], options: RunCliOptions = {}): Promi
   }
 }
 
+function cliTelemetryAsClient(telemetry: CliTelemetryHook | undefined): TelemetryClient | undefined {
+  if (!telemetry) {
+    return undefined;
+  }
+  return {
+    async capture(eventName, properties = {}) {
+      await captureCliTelemetry(telemetry, eventName, properties);
+    },
+  };
+}
+
 async function runStandaloneAgentCreate(argv: string[], {
   cwd,
   stdinIsTTY,
@@ -307,6 +340,7 @@ async function runStandaloneAgentCreate(argv: string[], {
   stderr,
   detectRepo,
   createPrompt,
+  telemetry,
 }: {
   cwd: string;
   stdinIsTTY: boolean;
@@ -315,6 +349,7 @@ async function runStandaloneAgentCreate(argv: string[], {
   stderr: Writer;
   detectRepo: (cwd: string) => DetectedRepoContext | Promise<DetectedRepoContext>;
   createPrompt?: () => PromptSession;
+  telemetry?: CliTelemetryHook;
 }): Promise<number> {
   const flags = parseAgentCreateArgs(argv);
   const runDirect = () => runAgentCreate(argv, {
@@ -325,6 +360,7 @@ async function runStandaloneAgentCreate(argv: string[], {
       stderr,
       detectRepoContext: detectRepo,
       createPrompt,
+      telemetry,
     });
 
   if (flags.help || flags.configPath) {
@@ -377,6 +413,7 @@ async function runStandaloneAgentCreate(argv: string[], {
       detectRepoContext: detectRepo,
       createPrompt,
       agentEnvBaseUrl: setupConfig.server.baseUrl,
+      telemetry,
     }),
   });
 }
@@ -420,6 +457,7 @@ async function finalizeInit({
   providerFetch,
   detectRepo,
   writeFiles,
+  telemetry: injectedTelemetry,
 }: {
   action: "write" | "print_only";
   config: ReturnType<typeof createSetupConfig>;
@@ -437,12 +475,17 @@ async function finalizeInit({
     repoRoot?: string;
     config: ReturnType<typeof createSetupConfig>;
   }) => Promise<WriteSetupFilesResult>;
+  telemetry?: CliTelemetryHook;
 }): Promise<number> {
   if (action === "print_only") {
     stdout.write(`Equivalent command:\n${buildInitCommand(config)}\n`);
     stdout.write("No files were written.\n");
     return 0;
   }
+
+  const telemetry = createCliTelemetry(config, injectedTelemetry);
+  const initProperties = initTelemetryProperties(config);
+  await captureCliTelemetry(telemetry, "init_started", initProperties);
 
   await writeFiles({
     homePath: resolveAgentRailHome({ cwd, explicitHome: null }),
@@ -492,6 +535,7 @@ async function finalizeInit({
           createPrompt: prompt ? () => prompt : createPrompt,
           bootstrapSummaryMode: true,
           agentEnvBaseUrl: config.server.baseUrl,
+          telemetry,
         }),
       });
       if (firstAgentExitCode !== 0) {
@@ -514,6 +558,7 @@ async function finalizeInit({
         stderr,
         createPrompt: prompt ? () => prompt : createPrompt,
         fetch: providerFetch,
+        telemetry,
       });
       if (providerExitCode !== 0) {
         return providerExitCode;
@@ -532,7 +577,15 @@ async function finalizeInit({
     });
   }
 
+  await captureCliTelemetry(telemetry, "init_completed", initProperties);
   return 0;
+}
+
+function initTelemetryProperties(config: ReturnType<typeof createSetupConfig>) {
+  return {
+    ...(safeTelemetryRoutingMode(config.routing.mode) ? { routingMode: safeTelemetryRoutingMode(config.routing.mode) } : {}),
+    provider: safeTelemetryProvider(config.providers.github.mode === "real" ? "github" : "disabled"),
+  };
 }
 
 async function validateProvisioningServer(baseUrl: string, operatorKey: string): Promise<boolean> {
@@ -581,6 +634,12 @@ function parseInitArgs(argv: string[]): InitFlags {
         break;
       case "--no-markdown-export":
         flags.markdownExport = false;
+        break;
+      case "--telemetry":
+        flags.telemetryEnabled = true;
+        break;
+      case "--no-telemetry":
+        flags.telemetryEnabled = false;
         break;
       case "--mode":
         flags.mode = readEnum(nextValue(argv, ++index, arg), ["server"], arg);
@@ -704,6 +763,9 @@ function writeUsage(output: Writer) {
     "  agentrail provider status",
     "  agentrail provider doctor [github|circleci|linear]",
     "  agentrail provider test <github|circleci|linear>",
+    "  agentrail telemetry status",
+    "  agentrail telemetry off",
+    "  agentrail telemetry on",
     "  agentrail linear import <issue-id|issue-url|issue-uuid>",
     "  agentrail event subscribe --url <url> --event-types <csv> [flags]",
     "  agentrail event subscriptions [flags]",
@@ -724,6 +786,8 @@ function writeUsage(output: Writer) {
     "  --print-only",
     "  --yes",
     "  --markdown-export",
+    "  --telemetry",
+    "  --no-telemetry",
     "  --code-review-policy <github-rules|always-require|never-require>",
     "  --runner-policy <strict|balanced|advisory|external-sandbox>",
     "  --event-types <csv>",

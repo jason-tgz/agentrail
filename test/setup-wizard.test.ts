@@ -81,6 +81,10 @@ test("runCli starts the guided setup wizard in TTY mode by default", async () =>
   assert.match(prompt.notes[0]?.body ?? "", /Code review before ship: Follow GitHub repository rules/);
   assert.match(prompt.notes[0]?.body ?? "", /Local agent access: Strict/);
   assert.match(prompt.notes[0]?.body ?? "", /Local API base URL: http:\/\/127\.0\.0\.1:4100/);
+  assert.match(prompt.notes[0]?.body ?? "", /Telemetry: enabled/);
+  assert.match(prompt.notes[0]?.body ?? "", /anonymous product telemetry to improve setup and agent reliability/i);
+  assert.match(prompt.notes[0]?.body ?? "", /never sends source code, issue text, prompts, logs, env vars, secrets, tokens, diffs, or raw provider payloads/i);
+  assert.match(prompt.notes[0]?.body ?? "", /agentrail telemetry off/);
   assert.equal(prompt.messages[0], `AgentRail home: ${agentrailHome}`);
   assert.equal(prompt.messages[1], "Detected repo you can connect: /tmp/agentrail");
   assert.equal(prompt.messages[2], "GitHub repo detected: https://github.com/oxnw/agentrail • default branch: main");
@@ -409,6 +413,48 @@ test("runCli normalizes .git suffix from GitHub repo input", async () => {
   assert.match(prompt.notes[0]?.body ?? "", /GitHub repo: https:\/\/github\.com\/custom\/agentrail/);
 });
 
+test("runCli review plan describes disabled telemetry when init opts out", async () => {
+  const agentrailHome = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
+  const previousHome = process.env.AGENTRAIL_HOME;
+  process.env.AGENTRAIL_HOME = agentrailHome;
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+  const prompt = new ScriptedPromptSession([
+    { kind: "input", value: detectedRepo.repoPath },
+    { kind: "input", value: `https://github.com/${detectedRepo.remoteSlug}` },
+    { kind: "input", value: detectedRepo.defaultBranch },
+    { kind: "input", value: "http://127.0.0.1:3000" },
+    { kind: "select", value: "rules_only" },
+    { kind: "select", value: "github_rules" },
+    { kind: "select", value: "strict" },
+    { kind: "confirm", value: false },
+    { kind: "confirm", value: false },
+  ]);
+
+  const exitCode = await runCli(["init", "--interactive", "--no-telemetry"], {
+    cwd: detectedRepo.repoPath,
+    stdinIsTTY: true,
+    stdoutIsTTY: true,
+    stdout,
+    stderr,
+    detectRepoContext: async () => detectedRepo,
+    createPrompt: () => prompt,
+    writeSetupFiles: async () => {
+      throw new Error("writeSetupFiles should not run after cancellation");
+    },
+  });
+
+  if (previousHome === undefined) delete process.env.AGENTRAIL_HOME;
+  else process.env.AGENTRAIL_HOME = previousHome;
+  await rm(agentrailHome, { recursive: true, force: true });
+
+  assert.equal(exitCode, 1);
+  assert.equal(prompt.notes[0]?.title, "Review setup plan");
+  assert.match(prompt.notes[0]?.body ?? "", /Telemetry: disabled/);
+  assert.match(prompt.notes[0]?.body ?? "", /telemetry is disabled/i);
+  assert.match(prompt.notes[0]?.body ?? "", /agentrail telemetry on/);
+});
+
 test("runCli print-only mode does not show file-write next steps", async () => {
   const agentrailHome = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
   const previousHome = process.env.AGENTRAIL_HOME;
@@ -580,6 +626,123 @@ test("runCli validates --yes safe defaults against the target repo", async () =>
   assert.equal(stderr.toString(), "");
   assert.equal(writes.length, 1);
   assert.equal(writes[0]?.homePath, agentrailHome);
+});
+
+test("runCli non-interactive init preserves telemetry opt-out", async () => {
+  const agentrailHome = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
+  const previousHome = process.env.AGENTRAIL_HOME;
+  process.env.AGENTRAIL_HOME = agentrailHome;
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+
+  const exitCode = await runCli([
+    "init",
+    "--mode",
+    "server",
+    "--provider-mode",
+    "disabled",
+    "--repo",
+    detectedRepo.repoPath,
+    "--no-telemetry",
+  ], {
+    cwd: detectedRepo.repoPath,
+    stdinIsTTY: false,
+    stdoutIsTTY: false,
+    stdout,
+    stderr,
+    detectRepoContext: async () => detectedRepo,
+  });
+
+  const config = JSON.parse(await readFile(path.join(agentrailHome, "config.json"), "utf8"));
+  if (previousHome === undefined) delete process.env.AGENTRAIL_HOME;
+  else process.env.AGENTRAIL_HOME = previousHome;
+  await rm(agentrailHome, { recursive: true, force: true });
+
+  assert.equal(exitCode, 0, stderr.toString());
+  assert.equal(stderr.toString(), "");
+  assert.equal(config.telemetry.enabled, false);
+});
+
+test("runCli init captures start and completion around setup file writes", async () => {
+  const agentrailHome = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
+  const previousHome = process.env.AGENTRAIL_HOME;
+  process.env.AGENTRAIL_HOME = agentrailHome;
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+  const sequence: string[] = [];
+  const telemetryEvents: Array<{ event: string; properties: unknown }> = [];
+
+  const exitCode = await runCli([
+    "init",
+    "--mode",
+    "server",
+    "--provider-mode",
+    "disabled",
+    "--repo",
+    detectedRepo.repoPath,
+  ], {
+    cwd: detectedRepo.repoPath,
+    stdinIsTTY: false,
+    stdoutIsTTY: false,
+    stdout,
+    stderr,
+    detectRepoContext: async () => detectedRepo,
+    telemetry: {
+      capture(event, properties) {
+        sequence.push(event);
+        telemetryEvents.push({ event, properties });
+      },
+    },
+    writeSetupFiles: async () => {
+      sequence.push("writeSetupFiles");
+      return { writtenPaths: [] };
+    },
+  });
+
+  if (previousHome === undefined) delete process.env.AGENTRAIL_HOME;
+  else process.env.AGENTRAIL_HOME = previousHome;
+  await rm(agentrailHome, { recursive: true, force: true });
+
+  assert.equal(exitCode, 0, stderr.toString());
+  assert.deepEqual(sequence.slice(0, 3), ["init_started", "writeSetupFiles", "init_completed"]);
+  assert.deepEqual(telemetryEvents, [
+    {
+      event: "init_started",
+      properties: {
+        routingMode: "rules_only",
+        provider: "disabled",
+      },
+    },
+    {
+      event: "init_completed",
+      properties: {
+        routingMode: "rules_only",
+        provider: "disabled",
+      },
+    },
+  ]);
+  const serialized = JSON.stringify(telemetryEvents);
+  assert.doesNotMatch(serialized, /oxnw\/agentrail/);
+  assert.doesNotMatch(serialized, /\/tmp\/agentrail/);
+});
+
+test("runCli init help documents telemetry flags", async () => {
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+
+  const exitCode = await runCli(["init", "--help"], {
+    cwd: detectedRepo.repoPath,
+    stdinIsTTY: false,
+    stdoutIsTTY: false,
+    stdout,
+    stderr,
+    detectRepoContext: async () => detectedRepo,
+  });
+
+  assert.equal(exitCode, 0, stderr.toString());
+  assert.match(stdout.toString(), /--telemetry/);
+  assert.match(stdout.toString(), /--no-telemetry/);
+  assert.equal(stderr.toString(), "");
 });
 
 test("createPromptSession wraps Clack with AgentRail branding", async () => {

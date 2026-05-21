@@ -7,6 +7,17 @@ import { mergeTaskSource, validateTaskSourceRepairRequest, type TaskSourceRepair
 import { logNarrative } from "./structured-logger.ts";
 import type { RepoTaskSource } from "./task-source.ts";
 import { normalizeCodeReviewPolicy } from "./code-review-policy.ts";
+import type {
+  TelemetryCiProvider,
+  TelemetryCiStatus,
+  TelemetryClient,
+  TelemetryEventName,
+  TelemetryFailureCategory,
+  TelemetryOutcome,
+  TelemetryProperties,
+  TelemetryProvider,
+  TelemetryReviewOutcome,
+} from "./telemetry.ts";
 
 export interface AgentTaskQueueOptions {
   now?: () => Date;
@@ -14,6 +25,7 @@ export interface AgentTaskQueueOptions {
   eventStore?: TaskEventStore | null;
   apiBaseUrl?: string;
   delegate?: TaskLifecycleDelegate | null;
+  telemetry?: TelemetryClient | null;
 }
 
 export interface TaskLifecycleDelegate {
@@ -117,6 +129,104 @@ function canShipTask(task: TaskRecord): boolean {
   return task.status === "in_review" && task.availableActions.includes("ship");
 }
 
+function safeTelemetryProvider(value: unknown): TelemetryProvider | undefined {
+  switch (value) {
+    case "github":
+    case "linear":
+      return value;
+    case "agentrail_setup":
+      return "agentrail";
+    default:
+      return undefined;
+  }
+}
+
+function safeTelemetryCiProvider(value: unknown): TelemetryCiProvider | undefined {
+  return value === "github_actions" || value === "circleci" ? value : undefined;
+}
+
+function ciProviderForTelemetry(task: TaskRecord, observedProvider?: string | null): TelemetryCiProvider | undefined {
+  return safeTelemetryCiProvider(task.source?.ciProvider) ?? safeTelemetryCiProvider(observedProvider);
+}
+
+function ciStatusForTelemetry(status: CiOverallStatus): TelemetryCiStatus {
+  switch (status) {
+    case "passed":
+    case "failed":
+    case "skipped":
+    case "cancelled":
+      return status;
+    case "queued":
+    case "running":
+      return "pending";
+    case "neutral":
+    case "error":
+    default:
+      return "unknown";
+  }
+}
+
+function ciOutcomeForTelemetry(status: CiOverallStatus): TelemetryOutcome {
+  switch (status) {
+    case "passed":
+      return "passed";
+    case "failed":
+    case "error":
+      return "failed";
+    case "queued":
+    case "running":
+      return "pending";
+    default:
+      return "unknown";
+  }
+}
+
+function reviewOutcomeForTelemetry(outcome: string | null): TelemetryReviewOutcome {
+  switch (outcome) {
+    case "approved":
+    case "changes_requested":
+    case "review_required":
+    case "not_required":
+    case "pending":
+      return outcome;
+    default:
+      return "unknown";
+  }
+}
+
+function reviewTelemetryOutcome(outcome: string | null): TelemetryOutcome {
+  switch (outcome) {
+    case "approved":
+    case "not_required":
+      return "passed";
+    case "changes_requested":
+      return "failed";
+    case "review_required":
+    case "pending":
+      return "pending";
+    default:
+      return "unknown";
+  }
+}
+
+function prTelemetryOutcome(action: unknown): TelemetryOutcome {
+  return action === "existing" || action === "updated" ? "updated" : "opened";
+}
+
+function blockerFailureCategoryForTelemetry(reason: string): TelemetryFailureCategory {
+  const normalized = reason.toLowerCase();
+  if (normalized.includes("timeout")) {
+    return "runner_timeout";
+  }
+  if (normalized.includes("sandbox") || normalized.includes("policy")) {
+    return "sandbox_blocked";
+  }
+  if (normalized.includes("routing") || normalized.includes("no agent") || normalized.includes("no_agent") || normalized.includes("no-agent")) {
+    return "routing_no_agent";
+  }
+  return "unknown";
+}
+
 function requireNonEmptyStringField(payload: Record<string, unknown>, field: string): string {
   const value = payload[field];
   if (typeof value !== "string" || value.trim().length === 0) {
@@ -134,6 +244,7 @@ export class AgentTaskQueue {
   private eventStore: TaskEventStore | null;
   private apiBaseUrl: string;
   private delegate: TaskLifecycleDelegate | null;
+  private telemetry: TelemetryClient | null;
 
   constructor({
     now = () => new Date(),
@@ -141,12 +252,14 @@ export class AgentTaskQueue {
     eventStore = null,
     apiBaseUrl = "http://127.0.0.1:3000",
     delegate = null,
+    telemetry = null,
   }: AgentTaskQueueOptions = {}) {
     this.now = now;
     this.store = new TaskStore({ now, storagePath });
     this.eventStore = eventStore;
     this.apiBaseUrl = apiBaseUrl.replace(/\/+$/, "");
     this.delegate = delegate;
+    this.telemetry = telemetry;
   }
 
   listMyTasks({
@@ -408,6 +521,12 @@ export class AgentTaskQueue {
       throw error;
     }
 
+    const telemetryProvider = safeTelemetryProvider(updated.source?.provider);
+    this.captureTelemetry("task_blocked", {
+      ...(telemetryProvider ? { provider: telemetryProvider } : {}),
+      failureCategory: blockerFailureCategoryForTelemetry(reason),
+      outcome: "awaiting_user",
+    });
     this.store.setIdempotencyEntry(key, { fingerprint, response: structuredClone(response) });
     return response;
   }
@@ -617,6 +736,13 @@ export class AgentTaskQueue {
           summary: `Submission accepted: ${responseData.submissionId}${responseData.prNumber ? ` (PR #${responseData.prNumber})` : ""}`,
           changedFields: ["submissions", "latestSubmissionId", "status", "availableActions", "source", "ciStatus", "ci", "reviewOutcome", "updatedAt"],
         });
+        const telemetryProvider = safeTelemetryProvider(updated.source?.provider);
+        const telemetryCiProvider = safeTelemetryCiProvider(updated.source?.ciProvider ?? ciProvider);
+        this.captureTelemetry("pr_opened", {
+          ...(telemetryProvider ? { provider: telemetryProvider } : {}),
+          ...(telemetryCiProvider ? { ciProvider: telemetryCiProvider } : {}),
+          outcome: prTelemetryOutcome(responseData.action),
+        });
       }
     }
 
@@ -774,6 +900,11 @@ export class AgentTaskQueue {
 
     if (updated) {
       await this.appendTaskShippedEvent(updated, { previousStatus });
+      const telemetryProvider = safeTelemetryProvider(updated.source?.provider);
+      this.captureTelemetry("task_shipped", {
+        ...(telemetryProvider ? { provider: telemetryProvider } : {}),
+        outcome: "shipped",
+      });
     }
 
     this.store.setIdempotencyEntry(key, { fingerprint, response: structuredClone(response) });
@@ -1004,6 +1135,14 @@ export class AgentTaskQueue {
     if (!updated) {
       return null;
     }
+    const telemetryProvider = safeTelemetryProvider(updated.source?.provider);
+    const telemetryCiProvider = ciProviderForTelemetry(updated, observation.provider);
+    this.captureTelemetry("ci_status_observed", {
+      ...(telemetryProvider ? { provider: telemetryProvider } : {}),
+      ...(telemetryCiProvider ? { ciProvider: telemetryCiProvider } : {}),
+      ciStatus: ciStatusForTelemetry(nextStatus),
+      outcome: ciOutcomeForTelemetry(nextStatus),
+    });
     if (crossedIntoFailure(previousCiStatus, nextStatus)) {
       logNarrative({
         title: "CI Failed",
@@ -1097,6 +1236,11 @@ export class AgentTaskQueue {
     if (!updated) {
       return null;
     }
+    this.captureTelemetry("review_status_observed", {
+      provider: "github",
+      reviewOutcome: reviewOutcomeForTelemetry(nextOutcome),
+      outcome: reviewTelemetryOutcome(nextOutcome),
+    });
 
     const changedFields = arraysEqual(existing.availableActions, updated.availableActions)
       ? ["reviewOutcome"]
@@ -1200,6 +1344,14 @@ export class AgentTaskQueue {
         },
       },
     });
+  }
+
+  private captureTelemetry(event: TelemetryEventName, properties: TelemetryProperties) {
+    try {
+      void this.telemetry?.capture(event, properties).catch(() => undefined);
+    } catch {
+      // Telemetry must never affect task lifecycle behavior.
+    }
   }
 }
 

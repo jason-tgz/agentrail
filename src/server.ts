@@ -11,7 +11,9 @@ import {
   DEFAULT_EVENT_DELIVERY_STORE_PATH,
   DEFAULT_EVENT_SUBSCRIPTION_STORE_PATH,
   DEFAULT_PROVIDER_CURSOR_STORE_PATH,
+  normalizeSetupConfigLike,
   type ConnectedRepo,
+  type SetupConfigLike,
 } from "./cli/agentrail-home.ts";
 import { createLocalRunnerSupervisor } from "./cli/local-runner-supervisor.ts";
 import { loadEnvFile } from "./env-file.ts";
@@ -19,6 +21,9 @@ import { AgentRailEventDeliveryController, AgentRailEventDeliveryWorker } from "
 import { AgentRailEventSubscriptionStore } from "./event-subscription-store.ts";
 import { TaskEventStore } from "./task-event-store.ts";
 import { buildRuntime } from "./server-runtime.ts";
+import { PACKAGE_VERSION } from "./package-version.ts";
+import { createTelemetry, type TelemetryClient, type TelemetryConfig } from "./telemetry.ts";
+import { isProviderRuntimeEnvName } from "./telemetry-env.ts";
 
 loadDotEnv();
 
@@ -103,7 +108,8 @@ export function startServer() {
       repos: providerConfig.repos,
       now,
       eventStore,
-      publicBaseUrl
+      publicBaseUrl,
+      telemetry,
     });
 
     const authStore = new AgentAuthStore({ now, storagePath: authStorePath });
@@ -183,7 +189,7 @@ function loadDotEnv() {
     loadEnvFile(".env");
     loadEnvFile(".agentrail/server.env");
     loadEnvFile(path.join(homePath, "server.env"));
-    loadEnvFile(path.join(homePath, "provider.env"), { overwrite: true });
+    loadEnvFile(path.join(homePath, "provider.env"), { overwrite: true, allowKey: isProviderRuntimeEnvName });
   } catch {
     // .env loading is convenience-only; environment variables still work.
   }
@@ -208,7 +214,15 @@ const DEFAULT_PROVIDER_CONFIG = {
   repos: [] as ConnectedRepo[],
 };
 
-const providerConfig = readProviderConfig();
+const DISABLED_SERVER_TELEMETRY_CONFIG: TelemetryConfig = {
+  enabled: false,
+  installId: "",
+  provider: "posthog",
+};
+
+const effectiveConfig = readEffectiveConfig();
+const providerConfig = effectiveConfig.providers;
+const telemetry = createServerTelemetry();
 
 if (isMainModule()) {
   startServer();
@@ -238,36 +252,95 @@ function parseProviderSettings(providerData?: { mode?: string; deliveryMode?: st
   };
 }
 
-function readProviderConfig(): {
-  github: { mode: "real" | "disabled"; deliveryMode: "polling" | "webhook"; importMode: "from_now" | "backfill"; pollIntervalMs: number | null };
-  circleci: { mode: "real" | "disabled"; deliveryMode: "polling" | "webhook"; importMode: "from_now" | "backfill"; pollIntervalMs: number | null };
-  linear: { mode: "real" | "disabled"; deliveryMode: "polling" | "webhook"; importMode: "from_now" | "backfill"; pollIntervalMs: number | null };
-  repos: ConnectedRepo[];
+function readEffectiveConfig(): {
+  providers: {
+    github: { mode: "real" | "disabled"; deliveryMode: "polling" | "webhook"; importMode: "from_now" | "backfill"; pollIntervalMs: number | null };
+    circleci: { mode: "real" | "disabled"; deliveryMode: "polling" | "webhook"; importMode: "from_now" | "backfill"; pollIntervalMs: number | null };
+    linear: { mode: "real" | "disabled"; deliveryMode: "polling" | "webhook"; importMode: "from_now" | "backfill"; pollIntervalMs: number | null };
+    repos: ConnectedRepo[];
+  };
+  telemetry: TelemetryConfig;
 } {
+  const fallback = {
+    providers: { ...DEFAULT_PROVIDER_CONFIG },
+    telemetry: DISABLED_SERVER_TELEMETRY_CONFIG,
+  };
+
   try {
-    const content = readFileIfExists(configPathForHome(agentrailHome));
+    const configPath = configPathForHome(agentrailHome);
+    const content = readFileIfExists(configPath);
     if (!content) {
-      return { ...DEFAULT_PROVIDER_CONFIG };
+      return fallback;
     }
-    const parsed = JSON.parse(content) as {
-      providers?: {
-        github?: { mode?: string; deliveryMode?: string; importMode?: string; pollIntervalMs?: number };
-        circleci?: { mode?: string; deliveryMode?: string; pollIntervalMs?: number };
-        linear?: { mode?: string; deliveryMode?: string; pollIntervalMs?: number };
-      };
-      repos?: ConnectedRepo[];
-    };
+    const parsed = JSON.parse(content) as SetupConfigLike;
+    const normalized = normalizeSetupConfigLike(parsed);
+    if (!normalized) {
+      return fallback;
+    }
+    if (parsed.telemetry?.installId !== normalized.telemetry?.installId) {
+      try {
+        fs.writeFileSync(configPath, `${JSON.stringify(normalized, null, 2)}\n`, "utf8");
+      } catch {
+        // Server startup should continue even if best-effort normalization persistence fails.
+      }
+    }
     return {
-      github: parseProviderSettings(parsed.providers?.github),
-      circleci: parseProviderSettings(parsed.providers?.circleci),
-      linear: parseProviderSettings(parsed.providers?.linear),
-      repos: Array.isArray(parsed.repos) ? parsed.repos.filter(isConnectedRepo) : [],
+      providers: {
+        github: parseProviderSettings(normalized.providers?.github),
+        circleci: parseProviderSettings(normalized.providers?.circleci),
+        linear: parseProviderSettings(normalized.providers?.linear),
+        repos: Array.isArray(normalized.repos) ? normalized.repos.filter(isConnectedRepo) : [],
+      },
+      telemetry: parseTelemetryConfig(normalized.telemetry),
     };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     process.stderr.write(`Warning: Failed to read AgentRail provider config; using disabled providers: ${message}\n`);
-    return { ...DEFAULT_PROVIDER_CONFIG };
+    return fallback;
   }
+}
+
+function parseTelemetryConfig(telemetryConfig?: { enabled?: boolean; installId?: string; provider?: string; host?: string }): TelemetryConfig {
+  if (!telemetryConfig || typeof telemetryConfig.installId !== "string") {
+    return DISABLED_SERVER_TELEMETRY_CONFIG;
+  }
+
+  return {
+    enabled: telemetryConfig.enabled !== false,
+    installId: telemetryConfig.installId,
+    provider: typeof telemetryConfig.provider === "string" ? telemetryConfig.provider : "posthog",
+    host: telemetryConfig.host,
+  };
+}
+
+function createServerTelemetry(): TelemetryClient {
+  let cachedConfigKey: string | null = null;
+  let cachedTelemetry: TelemetryClient | null = null;
+
+  return {
+    async capture(event, properties = {}) {
+      const currentTelemetryConfig = readEffectiveConfig().telemetry;
+      const currentConfigKey = serverTelemetryConfigKey(currentTelemetryConfig);
+      if (!cachedTelemetry || cachedConfigKey !== currentConfigKey) {
+        cachedConfigKey = currentConfigKey;
+        cachedTelemetry = createTelemetry({
+          source: "server",
+          version: PACKAGE_VERSION,
+          config: currentTelemetryConfig,
+        });
+      }
+      await cachedTelemetry.capture(event, properties);
+    },
+  };
+}
+
+function serverTelemetryConfigKey(config: TelemetryConfig): string {
+  return [
+    config.enabled ? "enabled" : "disabled",
+    config.installId,
+    config.provider ?? "",
+    config.host ?? "",
+  ].join("\0");
 }
 
 function isMainModule() {

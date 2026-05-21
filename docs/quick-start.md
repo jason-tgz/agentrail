@@ -49,6 +49,17 @@ operator bootstrap for this machine, and can create the first agent profile and
 agent env file. Accept the prompt to create the first agent if you want the
 shortest path to a passing doctor check.
 
+AgentRail also enables anonymous product telemetry by default to improve setup,
+provider reliability, and agent lifecycle behavior. It uses an anonymous
+install ID. AgentRail does not send source code, issue text, prompts, logs, env
+vars, secrets, tokens, diffs, or raw provider payloads. Check or change it with:
+
+```bash
+agentrail telemetry status
+agentrail telemetry off
+agentrail telemetry on
+```
+
 If you are running in a non-interactive shell, provide explicit defaults:
 
 ```bash

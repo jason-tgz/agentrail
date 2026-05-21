@@ -8,9 +8,22 @@ import { TaskEventStore } from "../src/task-event-store.ts";
 const FIXTURE_NOW = new Date("2026-05-12T09:00:00.000Z");
 const now = () => FIXTURE_NOW;
 
+function createTelemetryRecorder() {
+  const events: Array<{ event: string; properties: Record<string, unknown> | undefined }> = [];
+  return {
+    events,
+    telemetry: {
+      async capture(event: string, properties?: Record<string, unknown>) {
+        events.push({ event, properties });
+      },
+    },
+  };
+}
+
 test("projectCiState makes in-review CI failures actionable without relaunching on recovery", async () => {
   const eventStore = new TaskEventStore({ now });
-  const queue = new AgentTaskQueue({ now, eventStore });
+  const telemetry = createTelemetryRecorder();
+  const queue = new AgentTaskQueue({ now, eventStore, telemetry: telemetry.telemetry as any });
   const task = queue.createTask({
     identifier: "CI-RUNNER-1",
     title: "CI transition",
@@ -19,6 +32,12 @@ test("projectCiState makes in-review CI failures actionable without relaunching 
     assignee: { id: "agt_runner", name: "Runner" },
     assigneeAgentId: "agt_runner",
     availableActions: ["ship", "view_ci_status", "view_review_feedback"],
+    source: {
+      provider: "github",
+      owner: "oxnw",
+      repo: "agentrail",
+      issueNumber: 1,
+    },
   });
 
   const failed = await queue.projectCiState(task.id, {
@@ -35,6 +54,15 @@ test("projectCiState makes in-review CI failures actionable without relaunching 
   assert.equal(eventStore.events.at(-1)?.type, "task.ci_failed");
   assert.deepEqual(eventStore.events.at(-1)?.data.availableActions, ["fix", "view_ci_status", "view_review_feedback"]);
   assert.equal(eventStore.events.at(-1)?.data.affectedAgentId, "agt_runner");
+  assert.deepEqual(telemetry.events.at(-1), {
+    event: "ci_status_observed",
+    properties: {
+      provider: "github",
+      ciProvider: "github_actions",
+      ciStatus: "failed",
+      outcome: "failed",
+    },
+  });
 
   const recovered = await queue.projectCiState(task.id, {
     provider: "github_actions",
@@ -49,6 +77,15 @@ test("projectCiState makes in-review CI failures actionable without relaunching 
   assert.equal(recovered?.task.status, "in_review");
   assert.equal(eventStore.events.at(-1)?.type, "task.ci_recovered");
   assert.deepEqual(eventStore.events.at(-1)?.data.availableActions, ["ship", "view_ci_status", "view_review_feedback"]);
+  assert.deepEqual(telemetry.events.at(-1), {
+    event: "ci_status_observed",
+    properties: {
+      provider: "github",
+      ciProvider: "github_actions",
+      ciStatus: "passed",
+      outcome: "passed",
+    },
+  });
 });
 
 test("projectCiState preserves requested review changes when CI recovers", async () => {
@@ -83,10 +120,12 @@ test("projectCiState preserves requested review changes when CI recovers", async
 
 test("shipTask delegates to provider and records shipped task state", async () => {
   const eventStore = new TaskEventStore({ now });
+  const telemetry = createTelemetryRecorder();
   const calls: Array<{ taskId: string; payload: unknown; idempotencyKey: string | undefined }> = [];
   const queue = new AgentTaskQueue({
     now,
     eventStore,
+    telemetry: telemetry.telemetry as any,
     delegate: {
       async shipTask(taskId, payload, idempotencyKey) {
         calls.push({ taskId, payload, idempotencyKey });
@@ -139,6 +178,13 @@ test("shipTask delegates to provider and records shipped task state", async () =
   assert.equal(updated?.source?.mergedSha, "merge-sha-123");
   assert.equal(eventStore.events.at(-1)?.type, "task.shipped");
   assert.equal(eventStore.events.at(-1)?.data.operationId, "ghship_123");
+  assert.deepEqual(telemetry.events.at(-1), {
+    event: "task_shipped",
+    properties: {
+      provider: "github",
+      outcome: "shipped",
+    },
+  });
 
   const replay = await queue.shipTask(task.id, { mergeMethod: "squash" }, "ship-state-1");
   assert.equal((replay as any).data.operationId, "ghship_123");
@@ -202,7 +248,8 @@ test("shipTask still records shipped task state when post-ship hook fails", asyn
 
 test("blockTaskAwaitingUser blocks in-review tasks after managed runner policy violations", async () => {
   const eventStore = new TaskEventStore({ now });
-  const queue = new AgentTaskQueue({ now, eventStore });
+  const telemetry = createTelemetryRecorder();
+  const queue = new AgentTaskQueue({ now, eventStore, telemetry: telemetry.telemetry as any });
   const task = queue.createTask({
     identifier: "RUNNER-POLICY-IN-REVIEW-1",
     title: "Runner policy in review",
@@ -212,6 +259,12 @@ test("blockTaskAwaitingUser blocks in-review tasks after managed runner policy v
     assigneeAgentId: "agt_runner",
     availableActions: ["fix", "view_ci_status", "view_review_feedback"],
     reviewOutcome: "changes_requested",
+    source: {
+      provider: "github",
+      owner: "oxnw",
+      repo: "agentrail",
+      issueNumber: 2,
+    },
   });
 
   await queue.blockTaskAwaitingUser(task.id, {
@@ -229,6 +282,14 @@ test("blockTaskAwaitingUser blocks in-review tasks after managed runner policy v
   assert.equal(updated?.blocker?.reason, "runner_policy_violation");
   assert.equal(eventStore.events.at(-1)?.type, "task.awaiting_user");
   assert.equal(eventStore.events.at(-1)?.data.previousStatus, "in_review");
+  assert.deepEqual(telemetry.events.at(-1), {
+    event: "task_blocked",
+    properties: {
+      provider: "github",
+      failureCategory: "sandbox_blocked",
+      outcome: "awaiting_user",
+    },
+  });
 });
 
 test("blockTaskAwaitingUser does not block ready-to-ship in-review tasks", async () => {
@@ -301,9 +362,11 @@ test("blockTaskAwaitingUser can block an assigned todo task before a valid submi
 
 test("submitTask clears stale blockers after a fix submission", async () => {
   const eventStore = new TaskEventStore({ now });
+  const telemetry = createTelemetryRecorder();
   const queue = new AgentTaskQueue({
     now,
     eventStore,
+    telemetry: telemetry.telemetry as any,
     delegate: {
       submitTask: async () => ({
         data: {
@@ -374,6 +437,13 @@ test("submitTask clears stale blockers after a fix submission", async () => {
   assert.deepEqual(updated?.availableActions, ["view_ci_status", "view_review_feedback"]);
   assert.equal(eventStore.events.at(-1)?.type, "task.updated");
   assert.deepEqual(eventStore.events.at(-1)?.data.availableActions, ["view_ci_status", "view_review_feedback"]);
+  assert.deepEqual(telemetry.events.at(-1), {
+    event: "pr_opened",
+    properties: {
+      provider: "github",
+      outcome: "opened",
+    },
+  });
 });
 
 test("submitTask treats resolved blocker retries as fix submissions", async () => {
@@ -1034,7 +1104,8 @@ test("projectReviewState maps not-required to review-required for always-review 
 
 test("projectReviewState relaunches agents only for requested review changes", async () => {
   const eventStore = new TaskEventStore({ now });
-  const queue = new AgentTaskQueue({ now, eventStore });
+  const telemetry = createTelemetryRecorder();
+  const queue = new AgentTaskQueue({ now, eventStore, telemetry: telemetry.telemetry as any });
   const task = queue.createTask({
     identifier: "REVIEW-RUNNER-1",
     title: "Review transition",
@@ -1056,6 +1127,14 @@ test("projectReviewState relaunches agents only for requested review changes", a
   assert.deepEqual(changesRequested?.task.availableActions, ["fix", "view_ci_status", "view_review_feedback"]);
   assert.equal(eventStore.events.at(-1)?.type, "task.review_changes_requested");
   assert.equal(eventStore.events.at(-1)?.data.affectedAgentId, "agt_runner");
+  assert.deepEqual(telemetry.events.at(-1), {
+    event: "review_status_observed",
+    properties: {
+      provider: "github",
+      reviewOutcome: "changes_requested",
+      outcome: "failed",
+    },
+  });
 
   const approved = await queue.projectReviewState(task.id, {
     outcome: "approved",
@@ -1068,6 +1147,14 @@ test("projectReviewState relaunches agents only for requested review changes", a
   assert.equal(approved?.outcome, "approved_transition");
   assert.deepEqual(approved?.task.availableActions, ["ship", "view_ci_status", "view_review_feedback"]);
   assert.equal(eventStore.events.at(-1)?.type, "task.review_approved");
+  assert.deepEqual(telemetry.events.at(-1), {
+    event: "review_status_observed",
+    properties: {
+      provider: "github",
+      reviewOutcome: "approved",
+      outcome: "passed",
+    },
+  });
 });
 
 test("projectReviewState does not clear requested changes from a single approval event", async () => {

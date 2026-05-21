@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import path from "node:path";
 
 import { codeReviewPolicyFlagValue, normalizeCodeReviewPolicy, type CodeReviewPolicy } from "../code-review-policy.ts";
@@ -13,6 +14,14 @@ export type PersistenceKind = "file" | "memory";
 export type InteractionMode = "interactive" | "non_interactive" | "print_only";
 export type RoutingMode = "rules_only" | "ai_assist";
 export type RoutingFallbackBehavior = "require_suitable_agent" | "assign_closest_match";
+export type TelemetryProvider = "posthog";
+
+export interface TelemetryConfig {
+  enabled: boolean;
+  installId: string;
+  provider: TelemetryProvider;
+  host: string;
+}
 
 export interface GitHubProviderWebhookRegistration {
   repoSlug: string;
@@ -102,6 +111,7 @@ export interface SetupConfig {
       timeoutMs: number;
     };
   };
+  telemetry: TelemetryConfig;
   managedRuns?: {
     startingStaleAfterMs?: number;
     runningStaleAfterMs?: number;
@@ -136,6 +146,9 @@ export interface CreateSetupConfigOptions {
   routingFallbackBehavior?: RoutingFallbackBehavior;
   codeReviewPolicy?: CodeReviewPolicy;
   runnerPolicy?: RunnerExecutionPolicyLike;
+  telemetryEnabled?: boolean;
+  telemetryInstallId?: string;
+  telemetryHost?: string;
 }
 
 export interface SafetyValidation {
@@ -145,6 +158,33 @@ export interface SafetyValidation {
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 3000;
+export const DEFAULT_TELEMETRY_HOST = "https://eu.i.posthog.com";
+
+export function createTelemetryInstallId(): string {
+  return `inst_${crypto.randomBytes(12).toString("hex")}`;
+}
+
+export function normalizeTelemetryInstallId(value: unknown): string {
+  return typeof value === "string" && /^inst_[a-f0-9]{24}$/u.test(value)
+    ? value
+    : createTelemetryInstallId();
+}
+
+export function normalizeTelemetryHost(value: unknown): string {
+  const trimmed = typeof value === "string" ? value.trim() : "";
+  if (!trimmed) {
+    return DEFAULT_TELEMETRY_HOST;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:"
+      ? parsed.toString().replace(/\/$/, "")
+      : DEFAULT_TELEMETRY_HOST;
+  } catch {
+    return DEFAULT_TELEMETRY_HOST;
+  }
+}
 
 export function createSetupConfig({
   cwd,
@@ -168,6 +208,9 @@ export function createSetupConfig({
   routingFallbackBehavior = "require_suitable_agent",
   codeReviewPolicy,
   runnerPolicy,
+  telemetryEnabled,
+  telemetryInstallId,
+  telemetryHost,
 }: CreateSetupConfigOptions): SetupConfig {
   const repoRoot = path.resolve(cwd, repoPath ?? detectedRepo.repoPath ?? cwd);
   const resolvedServer = resolveServer({
@@ -244,6 +287,12 @@ export function createSetupConfig({
         timeoutMs: DEFAULT_ROUTING_CLASSIFIER_TIMEOUT_MS,
       },
     },
+    telemetry: {
+      enabled: telemetryEnabled ?? true,
+      installId: normalizeTelemetryInstallId(telemetryInstallId),
+      provider: "posthog",
+      host: normalizeTelemetryHost(telemetryHost),
+    },
     runnerPolicy: normalizeRunnerExecutionPolicy(runnerPolicy),
     repos: [{
       path: repoRoot,
@@ -301,6 +350,9 @@ export function buildInitCommand(config: SetupConfig): string {
 
   if (config.exports.markdown.enabled) {
     parts.push("--markdown-export");
+  }
+  if (config.telemetry.enabled === false) {
+    parts.push("--no-telemetry");
   }
   if (config.runnerPolicy.preset !== "strict") {
     parts.push(`--runner-policy ${config.runnerPolicy.preset.replace(/_/gu, "-")}`);

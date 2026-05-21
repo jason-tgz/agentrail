@@ -10,6 +10,15 @@ import {
   MAX_ROUTING_CLASSIFIER_TIMEOUT_MS,
   MIN_ROUTING_CLASSIFIER_TIMEOUT_MS,
 } from "./routing-classifier-config.ts";
+import type {
+  TelemetryAssignmentSource,
+  TelemetryClient,
+  TelemetryEventName,
+  TelemetryOutcome,
+  TelemetryProperties,
+  TelemetryProvider,
+  TelemetryRoutingMode,
+} from "./telemetry.ts";
 
 export interface ProviderRepository {
   provider: "github" | "gitlab" | "linear";
@@ -189,6 +198,11 @@ export interface RoutingEvaluationRequest {
   snapshot: ProviderIssueSnapshot;
 }
 
+interface AppliedRoutingDecision {
+  task: TaskRecord;
+  assignmentChanged: boolean;
+}
+
 interface IdempotencyEntry<T> {
   fingerprint: string;
   response: T;
@@ -218,6 +232,7 @@ export interface RoutingControlPlaneOptions {
     replaceRuleSet(payload: RoutingRuleSetReplaceRequest, createdBy: string, idempotencyKey?: string): RoutingRuleSet;
   };
   classifier?: RoutingClassifier | null;
+  telemetry?: TelemetryClient | null;
 }
 
 function createId(prefix: string): string {
@@ -279,6 +294,22 @@ function isStartableAssignedTask(task: Pick<TaskRecord, "status" | "availableAct
   return task.status === "todo"
     && isNonEmptyString(task.assigneeAgentId ?? "")
     && task.availableActions.includes("start");
+}
+
+function telemetryProviderForRouting(value: unknown): TelemetryProvider | undefined {
+  return value === "github" || value === "linear" ? value : undefined;
+}
+
+function telemetryOutcomeForRouting(value: RoutingDecision["outcome"]): TelemetryOutcome {
+  return value;
+}
+
+function telemetryRoutingModeForDecision(decision: RoutingDecision): TelemetryRoutingMode {
+  return decision.routingReason.classifier ? "ai_assist" : "rules_only";
+}
+
+function telemetryAssignmentSource(value: TaskAssignmentSource): TelemetryAssignmentSource {
+  return value;
 }
 
 const ROUTING_CONDITION_FIELDS = [
@@ -383,18 +414,20 @@ export class RoutingControlPlane {
   private readonly agentProfileStore: RoutingControlPlaneOptions["agentProfileStore"];
   private readonly routingRuleStore: RoutingControlPlaneOptions["routingRuleStore"];
   private readonly classifier: RoutingClassifier | null;
+  private readonly telemetry: TelemetryClient | null;
   private readonly profiles: Map<string, AgentProfile>;
   private readonly audits: Map<string, RoutingAuditRecord>;
   private readonly idempotency: Map<string, IdempotencyEntry<unknown>>;
   private ruleSets: RoutingRuleSet[];
 
-  constructor({ now = () => new Date(), taskQueue, routingAuditStore, agentProfileStore, routingRuleStore, classifier = null }: RoutingControlPlaneOptions) {
+  constructor({ now = () => new Date(), taskQueue, routingAuditStore, agentProfileStore, routingRuleStore, classifier = null, telemetry = null }: RoutingControlPlaneOptions) {
     this.now = now;
     this.taskQueue = taskQueue;
     this.routingAuditStore = routingAuditStore;
     this.agentProfileStore = agentProfileStore;
     this.routingRuleStore = routingRuleStore;
     this.classifier = classifier;
+    this.telemetry = telemetry;
     this.profiles = new Map();
     this.audits = new Map();
     this.idempotency = new Map();
@@ -582,11 +615,15 @@ export class RoutingControlPlane {
 
     const ruleSet = this.resolveCurrentRuleSet(null);
     const { decision, inputDigest } = await this.routeSnapshot(snapshot, ruleSet);
-    const task = await this.applyDecisionToTask(snapshot, decision);
+    const applied = await this.applyDecisionToTask(snapshot, decision);
+    const task = applied.task;
     decision.taskId = task.id;
     decision.taskIdentifier = task.identifier;
 
     this.recordAudit(decision, inputDigest, ruleSet);
+    this.captureRoutingTelemetry(snapshot, decision, {
+      assignmentChanged: applied.assignmentChanged,
+    });
 
     if (idempotencyKey) {
       this.setRoutingIdempotencyEntry(`intake:${idempotencyKey}`, {
@@ -634,10 +671,14 @@ export class RoutingControlPlane {
         result.unchanged += 1;
         continue;
       }
-      const updated = await this.applyDecisionToTask(snapshot, decision);
+      const applied = await this.applyDecisionToTask(snapshot, decision);
+      const updated = applied.task;
       decision.taskId = updated.id;
       decision.taskIdentifier = updated.identifier;
       this.recordAudit(decision, inputDigest, ruleSet);
+      this.captureRoutingTelemetry(snapshot, decision, {
+        assignmentChanged: applied.assignmentChanged,
+      });
       result.assigned += 1;
     }
     return result;
@@ -683,6 +724,39 @@ export class RoutingControlPlane {
       return;
     }
     this.audits.set(decision.id, audit);
+  }
+
+  private captureRoutingTelemetry(
+    snapshot: ProviderIssueSnapshot,
+    decision: RoutingDecision,
+    { assignmentChanged }: { assignmentChanged: boolean },
+  ) {
+    const provider = telemetryProviderForRouting(snapshot.provider);
+    const routingMode = telemetryRoutingModeForDecision(decision);
+    const routedProperties: TelemetryProperties = {
+      ...(provider ? { provider } : {}),
+      routingMode,
+      outcome: telemetryOutcomeForRouting(decision.outcome),
+    };
+    this.captureTelemetry("task_routed", routedProperties);
+
+    if (!assignmentChanged || !decision.assignment.assigneeAgentId) {
+      return;
+    }
+    this.captureTelemetry("task_assigned", {
+      ...(provider ? { provider } : {}),
+      routingMode,
+      outcome: "assigned",
+      assignmentSource: telemetryAssignmentSource(decision.assignment.assignmentSource),
+    });
+  }
+
+  private captureTelemetry(event: TelemetryEventName, properties: TelemetryProperties) {
+    try {
+      void this.telemetry?.capture(event, properties).catch(() => undefined);
+    } catch {
+      // Telemetry must never affect routing behavior.
+    }
   }
 
   private resolveCurrentRuleSet(expectedVersion: number | null | undefined): RoutingRuleSet {
@@ -1174,7 +1248,7 @@ export class RoutingControlPlane {
     };
   }
 
-  private async applyDecisionToTask(snapshot: ProviderIssueSnapshot, decision: RoutingDecision): Promise<TaskRecord> {
+  private async applyDecisionToTask(snapshot: ProviderIssueSnapshot, decision: RoutingDecision): Promise<AppliedRoutingDecision> {
     const existing = this.taskQueue.findTaskByIdentifier(snapshot.providerIssueId);
     const assigneeAgentId = decision.assignment.assigneeAgentId;
     const triageQueueId = decision.assignment.triageQueueId;
@@ -1230,7 +1304,8 @@ export class RoutingControlPlane {
           availableActions: ["retry"],
         });
       }
-      if (isStartableAssignedTask(updated) && (!isStartableAssignedTask(existing) || existing.assigneeAgentId !== updated.assigneeAgentId)) {
+      const assignmentChanged = isStartableAssignedTask(updated) && (!isStartableAssignedTask(existing) || existing.assigneeAgentId !== updated.assigneeAgentId);
+      if (assignmentChanged) {
         try {
           await this.taskQueue.emitTaskUpdatedEvent(updated, {
             previousStatus: existing.status,
@@ -1243,7 +1318,7 @@ export class RoutingControlPlane {
           throw error;
         }
       }
-      return updated;
+      return { task: updated, assignmentChanged };
     }
 
     const created = this.taskQueue.createTask({
@@ -1262,7 +1337,8 @@ export class RoutingControlPlane {
       availableActions: routeAvailableActions,
       ...commonFields,
     });
-    if (isStartableAssignedTask(created)) {
+    const assignmentChanged = isStartableAssignedTask(created);
+    if (assignmentChanged) {
       try {
         await this.taskQueue.emitTaskUpdatedEvent(created, {
           previousStatus: null,
@@ -1275,7 +1351,7 @@ export class RoutingControlPlane {
         throw error;
       }
     }
-    return created;
+    return { task: created, assignmentChanged };
   }
 
   private isRetryableWaitingAiTask(task: TaskRecord): boolean {

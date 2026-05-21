@@ -6,6 +6,7 @@ import { AgentRunStore } from "../agent-run-store.ts";
 import { createServer } from "../app.ts";
 import { AgentProfileStore } from "../agent-profile-store.ts";
 import { loadEnvFile } from "../env-file.ts";
+import { isProviderRuntimeEnvName } from "../telemetry-env.ts";
 import { AgentRailEventDeliveryController, AgentRailEventDeliveryWorker } from "../event-delivery-worker.ts";
 import { AgentRailEventSubscriptionStore } from "../event-subscription-store.ts";
 import { TaskEventStore } from "../task-event-store.ts";
@@ -170,7 +171,7 @@ export async function withTemporaryLocalServer<T>({
   process.env.AGENTRAIL_OBSERVABILITY = "false";
 
   try {
-    loadEnvFile(providerEnvPathForHome(resolvedHomePath), { overwrite: true });
+    loadEnvFile(providerEnvPathForHome(resolvedHomePath), { overwrite: true, allowKey: isProviderRuntimeEnvName });
     const runtime = buildRuntime({
       githubToken: process.env.GITHUB_TOKEN || null,
       githubMode: config.providers.github.mode,

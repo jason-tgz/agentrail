@@ -17,6 +17,18 @@ import { TaskEventStore } from "../src/task-event-store.ts";
 
 const now = () => new Date("2026-05-06T15:00:00.000Z");
 
+function createTelemetryRecorder() {
+  const events: Array<{ event: string; properties: Record<string, unknown> | undefined }> = [];
+  return {
+    events,
+    telemetry: {
+      async capture(event: string, properties?: Record<string, unknown>) {
+        events.push({ event, properties });
+      },
+    },
+  };
+}
+
 test("buildRuntime starts without live provider configuration", () => {
   const runtime = buildRuntime({
     githubToken: null,
@@ -36,6 +48,121 @@ test("buildRuntime starts without live provider configuration", () => {
   assert.ok(!("receiveWebhook" in runtime.linearIntakeAdapter));
   assert.equal(runtime.linearWebhookAdapter, null);
   assert.equal(runtime.deliveryController, null);
+});
+
+test("buildRuntime threads telemetry into routing and issue intake adapters", async () => {
+  const telemetry = createTelemetryRecorder();
+  const runtime = buildRuntime({
+    githubToken: null,
+    circleciToken: null,
+    now,
+    eventStore: new TaskEventStore({ now }),
+    publicBaseUrl: "http://127.0.0.1:3000",
+    telemetry: telemetry.telemetry as any,
+  });
+  runtime.routingControlPlane.replaceAgentProfile("agt_runtime", {
+    displayName: "Runtime Agent",
+    role: "engineer",
+    status: "active",
+    capabilityTags: ["runtime"],
+    ownershipTags: ["runtime"],
+    repoAllowlist: ["oxnw/agentrail", "agentrail/ENG"],
+    maxConcurrentTasks: 5,
+    sourceRef: "runtime-telemetry-test",
+    changeReason: "Seed runtime telemetry routing profile.",
+  }, "agt_router");
+  runtime.routingControlPlane.replaceRuleSet({
+    sourceRef: "runtime-telemetry-test",
+    changeReason: "Seed runtime telemetry routing rules.",
+    rules: [
+      {
+        id: "rule_runtime",
+        name: "Runtime telemetry rule",
+        enabled: true,
+        priority: 10,
+        conditions: {
+          labelsAny: ["event-wake", "integration"],
+        },
+        target: { type: "agent", id: "agt_runtime" },
+        confidence: 0.98,
+        explanation: "Route runtime telemetry test issues to the runtime agent.",
+      },
+    ],
+    classifier: {
+      enabled: false,
+      provider: "internal-router",
+      confidenceThreshold: 0.82,
+      maxCandidates: 3,
+      fallbackTriageQueueId: "triage_engineering",
+    },
+  }, "agt_router", "runtime_telemetry_rules");
+
+  const github = await runtime.intakeAdapter.ingest({
+    issueNumber: 501,
+    issueUrl: "https://github.com/oxnw/agentrail/issues/501",
+    issueTitle: "Private GitHub issue text",
+    body: "Sensitive GitHub issue body",
+    labels: ["event-wake"],
+    state: "open",
+    repository: { owner: "oxnw", repo: "agentrail" },
+  }, "runtime-github-telemetry");
+  const linear = await runtime.linearIntakeAdapter.ingest({
+    id: "lin_runtime_501",
+    identifier: "ENG-501",
+    url: "https://linear.app/agentrail/issue/ENG-501/runtime",
+    title: "Private Linear issue text",
+    description: "Sensitive Linear issue body",
+    state: { id: "state_backlog", name: "Backlog", type: "backlog" },
+    team: { id: "team_01", key: "ENG", name: "Engineering" },
+    labels: { nodes: [{ name: "integration" }] },
+    workspace: { id: "workspace_01", urlKey: "agentrail" },
+  }, "runtime-linear-telemetry");
+
+  assert.equal(github.outcome, "created");
+  assert.equal(linear.outcome, "created");
+  assert.deepEqual(telemetry.events, [
+    {
+      event: "task_routed",
+      properties: { provider: "github", routingMode: "rules_only", outcome: "assigned" },
+    },
+    {
+      event: "task_assigned",
+      properties: {
+        provider: "github",
+        routingMode: "rules_only",
+        outcome: "assigned",
+        assignmentSource: "deterministic_rule",
+      },
+    },
+    {
+      event: "task_imported",
+      properties: { provider: "github", outcome: "created" },
+    },
+    {
+      event: "task_routed",
+      properties: { provider: "linear", routingMode: "rules_only", outcome: "assigned" },
+    },
+    {
+      event: "task_assigned",
+      properties: {
+        provider: "linear",
+        routingMode: "rules_only",
+        outcome: "assigned",
+        assignmentSource: "deterministic_rule",
+      },
+    },
+    {
+      event: "task_imported",
+      properties: { provider: "linear", outcome: "created" },
+    },
+  ]);
+  const serialized = JSON.stringify(telemetry.events);
+  assert.doesNotMatch(serialized, /agt_runtime/u);
+  assert.doesNotMatch(serialized, /Private (?:GitHub|Linear) issue text/u);
+  assert.doesNotMatch(serialized, /Sensitive (?:GitHub|Linear) issue body/u);
+  assert.doesNotMatch(serialized, /oxnw\/agentrail/u);
+  assert.doesNotMatch(serialized, /ENG-501/u);
+  assert.doesNotMatch(serialized, /lin_runtime_501/u);
 });
 
 test("CI projection candidates exclude terminal shipped tasks and split CircleCI from GitHub Actions", () => {

@@ -38,6 +38,7 @@ export interface InitFlags {
   codeReviewPolicy?: CodeReviewPolicy;
   markdownExport?: boolean;
   runnerPolicyPreset?: RunnerPolicyPreset;
+  telemetryEnabled?: boolean;
 }
 
 export interface SetupWizardResult {
@@ -141,6 +142,7 @@ export async function runSetupWizard({
     routingFallbackBehavior,
     codeReviewPolicy,
     runnerPolicy: normalizeRunnerExecutionPolicy({ preset: runnerPolicyPreset }),
+    telemetryEnabled: flags.telemetryEnabled,
     repoPath,
     repoAllowlist,
     defaultBranch,
@@ -169,6 +171,7 @@ export async function runSetupWizard({
       `- Code review before ship: ${describeCodeReviewPolicy(codeReviewPolicy)}`,
       `- Local agent access: ${describeRunnerPolicyPreset(runnerPolicyPreset)}`,
       `- Markdown export: ${markdownExport ? "enabled" : "disabled"}`,
+      ...renderTelemetryReviewLines(config.telemetry.enabled),
       "",
       "Nothing is written until you answer yes.",
     ].join("\n"),
@@ -331,6 +334,24 @@ function describeRunnerPolicyPreset(value: RunnerPolicyPreset): string {
   return "Strict";
 }
 
+function renderTelemetryReviewLines(enabled: boolean): string[] {
+  const privacyLine = "- Telemetry never sends source code, issue text, prompts, logs, env vars, secrets, tokens, diffs, or raw provider payloads.";
+  if (enabled) {
+    return [
+      "- Telemetry: enabled",
+      "- AgentRail sends anonymous product telemetry to improve setup and agent reliability.",
+      privacyLine,
+      "- Run `agentrail telemetry off` to turn it off.",
+    ];
+  }
+
+  return [
+    "- Telemetry: disabled",
+    "- Telemetry is disabled. Re-enable it with `agentrail telemetry on`.",
+    privacyLine,
+  ];
+}
+
 async function promptForRepoAllowlist({
   prompt,
   detectedRepoUrl,
@@ -450,5 +471,6 @@ export function createSetupConfigFromFlags({
     runnerPolicy: flags.runnerPolicyPreset
       ? normalizeRunnerExecutionPolicy({ preset: flags.runnerPolicyPreset })
       : undefined,
+    telemetryEnabled: flags.telemetryEnabled,
   });
 }

@@ -43,6 +43,21 @@ The package exposes the `agentrail` binary. In a source checkout, use
 `npm link` or `npm install -g .` once if the binary is not already on your
 `PATH`.
 
+## Telemetry In Development
+
+Product telemetry is best effort. Published AgentRail builds use AgentRail's
+bundled public PostHog capture key by default, so customers do not configure a
+PostHog key. `AGENTRAIL_TELEMETRY_POSTHOG_KEY` is a development/test override.
+`AGENTRAIL_TELEMETRY_DISABLED=1` forces telemetry off.
+
+Tests should use injected telemetry sinks for assertions or the default no-op
+path. Do not send test events to PostHog.
+
+Telemetry must stay limited to safe metadata such as event names, providers,
+lifecycle outcomes, counts, and coarse status or duration buckets. Do not send
+raw user content/errors, source code, issue text, PR diffs, prompts, terminal
+logs, environment variables, secrets, tokens, or raw provider payloads.
+
 ## Runtime Model
 
 The repository is intentionally API-first:

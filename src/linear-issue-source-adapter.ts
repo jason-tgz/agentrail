@@ -4,6 +4,7 @@ import type { RoutingControlPlane } from "./intake-routing-control-plane.ts";
 import { TaskLifecycleError } from "./task-lifecycle-errors.ts";
 import type { AgentTaskQueue } from "./agent-task-queue.ts";
 import type { TaskPriority, TaskRecord, TaskStatus } from "./task-store.ts";
+import type { TelemetryClient, TelemetryEventName, TelemetryOutcome, TelemetryProperties } from "./telemetry.ts";
 
 const DEFAULT_LINEAR_GRAPHQL_URL = "https://api.linear.app/graphql";
 const WEBHOOK_REPLAY_WINDOW_MS = 60_000;
@@ -18,6 +19,7 @@ export interface LinearIssueSourceAdapterConfig {
   fetch?: typeof globalThis.fetch;
   apiBaseUrl?: string;
   now?: () => Date;
+  telemetry?: TelemetryClient | null;
 }
 
 export interface LinearIssueIntakeResult {
@@ -126,6 +128,7 @@ export class LinearIssueSourceAdapter {
   private fetch: typeof globalThis.fetch;
   private apiBaseUrl: string;
   private now: () => Date;
+  private telemetry: TelemetryClient | null;
 
   constructor({
     taskQueue,
@@ -136,6 +139,7 @@ export class LinearIssueSourceAdapter {
     fetch = globalThis.fetch,
     apiBaseUrl = DEFAULT_LINEAR_GRAPHQL_URL,
     now = () => new Date(),
+    telemetry = null,
   }: LinearIssueSourceAdapterConfig) {
     if (typeof fetch !== "function") {
       throw new TypeError("LinearIssueSourceAdapter requires a fetch implementation.");
@@ -148,6 +152,7 @@ export class LinearIssueSourceAdapter {
     this.fetch = fetch;
     this.apiBaseUrl = apiBaseUrl;
     this.now = now;
+    this.telemetry = telemetry;
   }
 
   async ingest(payload: unknown, idempotencyKey?: string): Promise<LinearIssueIntakeResult> {
@@ -189,6 +194,9 @@ export class LinearIssueSourceAdapter {
         if (existing) {
           const refreshed = this.updateExistingTask(existing, issue, idempotencyKey);
           this.taskQueue.setIdempotencyEntry(idempotencyStoreKey, { fingerprint, response: structuredClone(refreshed) });
+          if (refreshed.outcome !== "unchanged") {
+            this.captureTaskImportedTelemetry(refreshed.outcome);
+          }
           return {
             ...refreshed,
             fromIdempotencyCache: refreshed.outcome === "unchanged",
@@ -210,6 +218,7 @@ export class LinearIssueSourceAdapter {
       this.taskQueue.setIdempotencyEntry(idempotencyStoreKey, { fingerprint, response: structuredClone(result) });
     }
 
+    this.captureTaskImportedTelemetry(result.outcome);
     return {
       ...result,
       fromIdempotencyCache: false,
@@ -653,6 +662,24 @@ export class LinearIssueSourceAdapter {
       outcome,
       routing,
     };
+  }
+
+  private captureTaskImportedTelemetry(outcome: "created" | "updated" | "unchanged" | undefined) {
+    if (outcome !== "created" && outcome !== "updated") {
+      return;
+    }
+    this.captureTelemetry("task_imported", {
+      provider: "linear",
+      outcome: outcome as TelemetryOutcome,
+    });
+  }
+
+  private captureTelemetry(event: TelemetryEventName, properties: TelemetryProperties) {
+    try {
+      void this.telemetry?.capture(event, properties).catch(() => undefined);
+    } catch {
+      // Telemetry must never affect issue intake behavior.
+    }
   }
 
   private verifyWebhook(rawBody: string, headers: Record<string, string | string[] | undefined>) {

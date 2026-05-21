@@ -1,10 +1,11 @@
 import os from "node:os";
 import path from "node:path";
-import { readFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 
 import { DEFAULT_ROUTING_CLASSIFIER_TIMEOUT_MS } from "../routing-classifier-config.ts";
 import { normalizeRunnerExecutionPolicy, type RunnerExecutionPolicyLike } from "../runner-execution-policy.ts";
 import { normalizeCodeReviewPolicy, type CodeReviewPolicy } from "../code-review-policy.ts";
+import { normalizeTelemetryHost, normalizeTelemetryInstallId } from "./setup-config.ts";
 
 export interface ConnectedRepo {
   path: string;
@@ -77,6 +78,12 @@ export interface SetupConfigLike {
       fallbackBehavior?: string;
       timeoutMs?: number;
     };
+  };
+  telemetry?: {
+    enabled?: boolean;
+    installId?: string;
+    provider?: string;
+    host?: string;
   };
   managedRuns?: {
     startingStaleAfterMs?: number;
@@ -154,7 +161,15 @@ export async function readSetupConfigFromHome(homePath: string): Promise<SetupCo
   try {
     const content = await readFile(configPathForHome(homePath), "utf8");
     const parsed = JSON.parse(content) as SetupConfigLike;
-    return normalizeSetupConfigLike(parsed);
+    const normalized = normalizeSetupConfigLike(parsed);
+    if (normalized && parsed.telemetry?.installId !== normalized.telemetry?.installId) {
+      try {
+        await writeFile(configPathForHome(homePath), `${JSON.stringify(normalized, null, 2)}\n`, "utf8");
+      } catch {
+        // Preserve read behavior if best-effort normalization persistence fails.
+      }
+    }
+    return normalized;
   } catch {
     return null;
   }
@@ -168,6 +183,7 @@ export function normalizeSetupConfigLike(config: SetupConfigLike | null): SetupC
   const normalizedProviders = normalizeProviders(config.providers);
   const normalizedPersistence = normalizePersistence(config.persistence);
   const normalizedRouting = normalizeRouting(config.routing);
+  const telemetry = normalizeTelemetry(config.telemetry);
   const runnerPolicy = normalizeRunnerExecutionPolicy(config.runnerPolicy);
   if (Array.isArray(config.repos)) {
     return {
@@ -175,6 +191,7 @@ export function normalizeSetupConfigLike(config: SetupConfigLike | null): SetupC
       persistence: normalizedPersistence,
       providers: normalizedProviders,
       routing: normalizedRouting,
+      telemetry,
       runnerPolicy,
       repos: config.repos
         .filter((repo): repo is ConnectedRepo => Boolean(repo?.path && repo?.slug && repo?.defaultBranch))
@@ -205,6 +222,7 @@ export function normalizeSetupConfigLike(config: SetupConfigLike | null): SetupC
       persistence: normalizedPersistence,
       providers: normalizedProviders,
       routing: normalizedRouting,
+      telemetry,
       runnerPolicy,
       repos: [{
         path: legacyPath,
@@ -220,8 +238,18 @@ export function normalizeSetupConfigLike(config: SetupConfigLike | null): SetupC
     persistence: normalizedPersistence,
     providers: normalizedProviders,
     routing: normalizedRouting,
+    telemetry,
     runnerPolicy,
     repos: [],
+  };
+}
+
+function normalizeTelemetry(telemetry: SetupConfigLike["telemetry"]): NonNullable<SetupConfigLike["telemetry"]> {
+  return {
+    enabled: telemetry?.enabled !== false,
+    installId: normalizeTelemetryInstallId(telemetry?.installId),
+    provider: "posthog",
+    host: normalizeTelemetryHost(telemetry?.host),
   };
 }
 

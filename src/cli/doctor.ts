@@ -11,6 +11,11 @@ import {
   readSetupConfigFromHome,
   resolveAgentRailHome,
 } from "./agentrail-home.ts";
+import {
+  captureCliTelemetry,
+  createCliTelemetry,
+  type CliTelemetryHook,
+} from "./telemetry-hook.ts";
 import { compileRunnerExecutionPlan, validateRunnerPolicyPlan } from "../runner-execution-policy.ts";
 
 interface Writer {
@@ -34,6 +39,7 @@ export interface RunDoctorOptions {
   stdout: Writer;
   stderr: Writer;
   silent?: boolean;
+  telemetry?: CliTelemetryHook;
 }
 
 interface SetupConfigLike {
@@ -47,6 +53,12 @@ interface SetupConfigLike {
       runner?: string;
       model?: string | null;
     };
+  };
+  telemetry?: {
+    enabled?: boolean;
+    installId?: string;
+    provider?: string;
+    host?: string;
   };
   runnerPolicy?: Record<string, unknown>;
   repos?: Array<{
@@ -170,7 +182,7 @@ export function parseDoctorArgs(argv: string[]): DoctorFlags {
 
 export async function runDoctor(
   argv: string[],
-  { cwd, stdout, stderr, silent = false }: RunDoctorOptions,
+  { cwd, stdout, stderr, silent = false, telemetry: injectedTelemetry }: RunDoctorOptions,
 ): Promise<number> {
   const flags = parseDoctorArgs(argv);
 
@@ -185,9 +197,18 @@ export async function runDoctor(
     return 0;
   }
 
-  const inputs = await resolveDoctorInputs({ cwd, flags });
+  const homePath = resolveAgentRailHome({ cwd, explicitHome: null });
+  const setupConfig = await resolveDoctorSetupConfig({ cwd, flags, homePath });
+  const telemetry = createCliTelemetry(setupConfig, injectedTelemetry);
+  await captureCliTelemetry(telemetry, "doctor_started");
+
+  const inputs = await resolveDoctorInputs({ cwd, flags, homePath, setupConfig });
   if ("error" in inputs) {
     stderr.write(`${inputs.error}\n`);
+    await captureCliTelemetry(telemetry, "doctor_completed", {
+      outcome: "failed",
+      failureCategory: "unknown",
+    });
     return 1;
   }
 
@@ -196,20 +217,38 @@ export async function runDoctor(
     const writer = report.ok ? stdout : stderr;
     writer.write(renderDoctorReport(report));
   }
+  await captureCliTelemetry(telemetry, "doctor_completed", report.ok
+    ? { outcome: "passed" }
+    : { outcome: "failed", failureCategory: "unknown" });
   return report.ok ? 0 : 1;
+}
+
+async function resolveDoctorSetupConfig({
+  cwd,
+  flags,
+  homePath,
+}: {
+  cwd: string;
+  flags: DoctorFlags;
+  homePath: string;
+}): Promise<SetupConfigLike | null> {
+  return flags.configPath
+    ? await readSetupConfig(path.resolve(cwd, flags.configPath))
+    : await readSetupConfigFromHome(homePath) as SetupConfigLike | null;
 }
 
 async function resolveDoctorInputs({
   cwd,
   flags,
+  homePath,
+  setupConfig,
 }: {
   cwd: string;
   flags: DoctorFlags;
+  homePath: string;
+  setupConfig: SetupConfigLike | null;
 }): Promise<DoctorInputs | { error: string }> {
-  const homePath = resolveAgentRailHome({ cwd, explicitHome: null });
-  const config = flags.configPath
-    ? await readSetupConfig(path.resolve(cwd, flags.configPath))
-    : await readSetupConfigFromHome(homePath);
+  const config = setupConfig;
   const envFileValues = await readAgentEnvFiles({
     cwd,
     homePath,

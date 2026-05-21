@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import os from "node:os";
+import path from "node:path";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import test from "node:test";
 
 import {
@@ -7,7 +10,7 @@ import {
   validateSafeDefaults,
   type DetectedRepoContext,
 } from "../src/cli/setup-config.ts";
-import { normalizeSetupConfigLike } from "../src/cli/agentrail-home.ts";
+import { configPathForHome, normalizeSetupConfigLike, readSetupConfigFromHome } from "../src/cli/agentrail-home.ts";
 
 const detectedRepo: DetectedRepoContext = {
   repoPath: "/tmp/agentrail",
@@ -55,6 +58,136 @@ test("createSetupConfig derives server defaults from repo detection", () => {
   assert.equal(config.repos[0].defaultBranch, "main");
   assert.equal(config.repos[0].codeReviewPolicy, "github_rules");
   assert.equal(config.exports.markdown.enabled, false);
+});
+
+test("createSetupConfig enables telemetry with PostHog EU defaults", () => {
+  const config = createSetupConfig({
+    cwd: detectedRepo.repoPath,
+    detectedRepo,
+    interactionMode: "interactive",
+    acceptedDefaults: true,
+  });
+
+  assert.equal(config.telemetry.enabled, true);
+  assert.equal(config.telemetry.provider, "posthog");
+  assert.equal(config.telemetry.host, "https://eu.i.posthog.com");
+  assert.match(config.telemetry.installId, /^inst_[a-f0-9]{24}$/u);
+});
+
+test("createSetupConfig regenerates malformed explicit telemetry install ids", () => {
+  const config = createSetupConfig({
+    cwd: detectedRepo.repoPath,
+    detectedRepo,
+    interactionMode: "interactive",
+    acceptedDefaults: true,
+    telemetryInstallId: "not-an-install-id",
+  });
+
+  assert.match(config.telemetry.installId, /^inst_[a-f0-9]{24}$/u);
+  assert.notEqual(config.telemetry.installId, "not-an-install-id");
+});
+
+test("buildInitCommand preserves telemetry opt-out", () => {
+  const config = createSetupConfig({
+    cwd: detectedRepo.repoPath,
+    detectedRepo,
+    interactionMode: "interactive",
+    acceptedDefaults: false,
+    telemetryEnabled: false,
+  });
+
+  assert.equal(config.telemetry.enabled, false);
+  assert.match(buildInitCommand(config), /--no-telemetry/u);
+});
+
+test("normalizeSetupConfigLike fills missing telemetry defaults", () => {
+  const config = normalizeSetupConfigLike({
+    version: 2,
+    providers: {},
+    repos: [],
+  });
+
+  assert.ok(config?.telemetry);
+  assert.equal(config.telemetry.enabled, true);
+  assert.equal(config.telemetry.provider, "posthog");
+  assert.equal(config.telemetry.host, "https://eu.i.posthog.com");
+  assert.match(config.telemetry.installId, /^inst_[a-f0-9]{24}$/u);
+});
+
+test("telemetry host falls back to PostHog EU default for invalid URLs", () => {
+  const created = createSetupConfig({
+    cwd: detectedRepo.repoPath,
+    detectedRepo,
+    interactionMode: "interactive",
+    acceptedDefaults: true,
+    telemetryHost: "not a url",
+  });
+  const normalized = normalizeSetupConfigLike({
+    version: 2,
+    providers: {},
+    repos: [],
+    telemetry: {
+      enabled: true,
+      installId: "inst_0123456789abcdef01234567",
+      provider: "posthog",
+      host: "ftp://example.com",
+    },
+  });
+
+  assert.equal(created.telemetry.host, "https://eu.i.posthog.com");
+  assert.equal(normalized?.telemetry?.host, "https://eu.i.posthog.com");
+});
+
+test("normalizeSetupConfigLike falls back for non-string telemetry host values", () => {
+  const numericHostConfig = normalizeSetupConfigLike({
+    version: 2,
+    providers: {},
+    repos: [],
+    telemetry: {
+      enabled: true,
+      installId: "inst_0123456789abcdef01234567",
+      provider: "posthog",
+      host: 123,
+    },
+  } as any);
+  const booleanHostConfig = normalizeSetupConfigLike({
+    version: 2,
+    providers: {},
+    repos: [],
+    telemetry: {
+      enabled: true,
+      installId: "inst_0123456789abcdef01234567",
+      provider: "posthog",
+      host: false,
+    },
+  } as any);
+
+  assert.equal(numericHostConfig?.telemetry?.host, "https://eu.i.posthog.com");
+  assert.equal(booleanHostConfig?.telemetry?.host, "https://eu.i.posthog.com");
+});
+
+test("readSetupConfigFromHome persists normalized telemetry install ids", async (t) => {
+  const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-config-"));
+  t.after(async () => {
+    await rm(homePath, { recursive: true, force: true });
+  });
+  await writeFile(configPathForHome(homePath), JSON.stringify({
+    version: 2,
+    providers: {},
+    repos: [],
+    telemetry: {
+      enabled: true,
+      provider: "posthog",
+      host: "https://eu.i.posthog.com",
+      installId: "bad",
+    },
+  }), "utf8");
+
+  const config = await readSetupConfigFromHome(homePath);
+  const persisted = JSON.parse(await readFile(configPathForHome(homePath), "utf8"));
+
+  assert.match(config?.telemetry?.installId ?? "", /^inst_[a-f0-9]{24}$/u);
+  assert.equal(persisted.telemetry.installId, config?.telemetry?.installId);
 });
 
 test("createSetupConfig supports explicit code review policy", () => {

@@ -6,6 +6,7 @@ import type { RoutingControlPlane } from "./intake-routing-control-plane.ts";
 import { TaskLifecycleError } from "./task-lifecycle-errors.ts";
 import type { AgentTaskQueue } from "./agent-task-queue.ts";
 import type { TaskStatus } from "./task-store.ts";
+import type { TelemetryClient, TelemetryEventName, TelemetryOutcome, TelemetryProperties } from "./telemetry.ts";
 
 export interface GitHubIssueIntakePayload {
   issueNumber: number;
@@ -37,6 +38,7 @@ export interface GitHubIssueIntakeAdapterConfig {
   routingMode?: "optional" | "required";
   repos?: Array<GitHubIssueIntakeRepoConfig>;
   now?: () => Date;
+  telemetry?: TelemetryClient | null;
 }
 
 interface GitHubIssueIntakeRepoConfig {
@@ -132,13 +134,15 @@ export class GitHubIssueIntakeAdapter {
   private routingMode: "optional" | "required";
   private repos: GitHubIssueIntakeRepoConfig[];
   private now: () => Date;
+  private telemetry: TelemetryClient | null;
 
-  constructor({ taskQueue, routingControlPlane = null, routingMode = "optional", repos = [], now = () => new Date() }: GitHubIssueIntakeAdapterConfig) {
+  constructor({ taskQueue, routingControlPlane = null, routingMode = "optional", repos = [], now = () => new Date(), telemetry = null }: GitHubIssueIntakeAdapterConfig) {
     this.taskQueue = taskQueue;
     this.routingControlPlane = routingControlPlane;
     this.routingMode = routingMode;
     this.repos = repos;
     this.now = now;
+    this.telemetry = telemetry;
   }
 
   async ingest(payload: GitHubIssueIntakePayload, idempotencyKey?: string): Promise<GitHubIssueIntakeResult> {
@@ -253,6 +257,7 @@ export class GitHubIssueIntakeAdapter {
         this.taskQueue.setIdempotencyEntry(idempotencyStoreKey, { fingerprint, response: structuredClone(result) });
       }
 
+      this.captureTaskImportedTelemetry(result.outcome);
       return result;
     }
 
@@ -341,6 +346,7 @@ export class GitHubIssueIntakeAdapter {
       this.taskQueue.setIdempotencyEntry(idempotencyStoreKey, { fingerprint, response: structuredClone(result) });
     }
 
+    this.captureTaskImportedTelemetry(result.outcome);
     return result;
   }
 
@@ -514,6 +520,24 @@ export class GitHubIssueIntakeAdapter {
       outcome,
       routing,
     };
+  }
+
+  private captureTaskImportedTelemetry(outcome: "created" | "updated" | "unchanged" | undefined) {
+    if (outcome !== "created" && outcome !== "updated") {
+      return;
+    }
+    this.captureTelemetry("task_imported", {
+      provider: "github",
+      outcome: outcome as TelemetryOutcome,
+    });
+  }
+
+  private captureTelemetry(event: TelemetryEventName, properties: TelemetryProperties) {
+    try {
+      void this.telemetry?.capture(event, properties).catch(() => undefined);
+    } catch {
+      // Telemetry must never affect issue intake behavior.
+    }
   }
 }
 

@@ -27,6 +27,7 @@ test("agent create provisions a managed local agent and doctor passes", async (t
   const harness = await createHarness();
   const stdout = createMemoryWriter();
   const stderr = createMemoryWriter();
+  const telemetryEvents: Array<{ event: string; properties: unknown }> = [];
   const previousHome = process.env.AGENTRAIL_HOME;
   process.env.AGENTRAIL_HOME = homePath;
   await installFakeExecutableOnPath(t, homePath, "codex");
@@ -65,6 +66,11 @@ test("agent create provisions a managed local agent and doctor passes", async (t
     stdoutIsTTY: false,
     stdout,
     stderr,
+    telemetry: {
+      capture(event, properties) {
+        telemetryEvents.push({ event, properties });
+      },
+    },
   });
 
   assert.equal(exitCode, 0, stderr.toString());
@@ -84,6 +90,20 @@ test("agent create provisions a managed local agent and doctor passes", async (t
   assert.equal(ruleSet.status, 200);
   assert.equal(ruleSet.json.data.rules[0].id, "cli_agent_agt_builder");
   assert.equal(ruleSet.json.data.rules[0].target.id, "agt_builder");
+  assert.deepEqual(telemetryEvents.slice(-1), [
+    {
+      event: "agent_created",
+      properties: {
+        runner: "codex",
+        routingMode: "rules_only",
+        count: 1,
+      },
+    },
+  ]);
+  const serialized = JSON.stringify(telemetryEvents);
+  assert.doesNotMatch(serialized, /agt_builder/);
+  assert.doesNotMatch(serialized, /Builder/);
+  assert.doesNotMatch(serialized, /oxnw\/agentrail/);
 });
 
 test("agent create auto-generates agent ids and honors explicit env file paths", async (t) => {

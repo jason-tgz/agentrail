@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { operatorEnvPathForHome, readSetupConfigFromHome, resolveAgentRailHome } from "./agentrail-home.ts";
+import { normalizeSetupConfigLike, operatorEnvPathForHome, readSetupConfigFromHome, resolveAgentRailHome } from "./agentrail-home.ts";
 
 interface Writer {
   write(chunk: string | Uint8Array): boolean;
@@ -185,7 +185,7 @@ async function readSetupConfig(configPath: string): Promise<SetupConfigLike | nu
   try {
     const content = await readFile(configPath, "utf8");
     const parsed = JSON.parse(content) as unknown;
-    return parsed && typeof parsed === "object" ? (parsed as SetupConfigLike) : null;
+    return parsed && typeof parsed === "object" ? normalizeSetupConfigLike(parsed as SetupConfigLike) : null;
   } catch {
     return null;
   }

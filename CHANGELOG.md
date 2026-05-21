@@ -7,9 +7,11 @@
 - Added configurable GitHub review policy for AgentRail PRs: follow GitHub rules, always require approval, or skip approval waits once CI is green.
 - Added setup and provider-connect prompts plus `--code-review-policy` for non-interactive configuration.
 - Exposed review policy metadata through submit responses and updated OpenAPI, TypeScript SDK, and Python SDK models.
+- Added default-on anonymous product telemetry and `agentrail telemetry status`, `agentrail telemetry off`, and `agentrail telemetry on` CLI controls.
 
 ### Fixed
 
+- Fixed product telemetry delivery so default customer installs use AgentRail's bundled public PostHog capture key instead of requiring customers to configure `AGENTRAIL_TELEMETRY_POSTHOG_KEY`.
 - Preserved review policy through GitHub issue intake, Linear-backed GitHub submit fallback, PR submission, CI projection, and review feedback.
 - Kept `always_require` tasks from exposing `ship` until review approval is present.
 - Validated repaired task-source `codeReviewPolicy` values before persistence.

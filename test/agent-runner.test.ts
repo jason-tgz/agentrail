@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { createServer as createHttpServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { once } from "node:events";
@@ -15,6 +16,7 @@ import { runCli } from "../src/cli/index.ts";
 import { createSetupConfig } from "../src/cli/setup-config.ts";
 import { writeSetupFiles } from "../src/cli/setup-files.ts";
 import { TaskEventStore } from "../src/task-event-store.ts";
+import type { TelemetryEventName, TelemetryProperties } from "../src/telemetry.ts";
 import { createMemoryWriter } from "./helpers/memory-writer.ts";
 
 const now = () => new Date("2026-05-09T11:00:00.000Z");
@@ -46,6 +48,11 @@ interface UserHandoff {
 
 type HandoffPayload = AgentRailHandoff | UserHandoff;
 
+interface CapturedTelemetryEvent {
+  eventName: TelemetryEventName;
+  properties: TelemetryProperties;
+}
+
 function readPullRequestPayload(payload: unknown): PullRequestPayload["pullRequest"] {
   if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
     return undefined;
@@ -76,6 +83,7 @@ test("agent run --once starts assigned work, records the run, and writes markdow
   });
   const stdout = createMemoryWriter();
   const stderr = createMemoryWriter();
+  const telemetryEvents: CapturedTelemetryEvent[] = [];
   const previousHome = process.env.AGENTRAIL_HOME;
   const previousSensitiveEnv = {
     AGENTRAIL_OPERATOR_KEY: process.env.AGENTRAIL_OPERATOR_KEY,
@@ -140,6 +148,11 @@ test("agent run --once starts assigned work, records the run, and writes markdow
     cwd: repoRoot,
     stdout,
     stderr,
+    telemetry: {
+      async capture(eventName, properties = {}) {
+        telemetryEvents.push({ eventName, properties });
+      },
+    },
     agentRunner: {
       prepareWorktree: async ({ worktreePath }) => {
         await initGitWorktree(worktreePath);
@@ -252,6 +265,170 @@ test("agent run --once starts assigned work, records the run, and writes markdow
   const notePath = path.join(homePath, "notes", "runs", `${runs[0].runId}.md`);
   const noteText = await readFile(notePath, "utf8");
   assert.match(noteText, /Runner completed in test/);
+
+  assert.deepEqual(
+    telemetryEvents.map((event) => event.eventName),
+    ["runner_wake_attempted", "runner_started"],
+  );
+  assert.deepEqual(telemetryEvents[0].properties, {
+    runner: "codex",
+    count: 1,
+  });
+  assert.deepEqual(telemetryEvents[1].properties, {
+    runner: "codex",
+    taskStatus: "in_progress",
+  });
+  const telemetryJson = JSON.stringify(telemetryEvents);
+  assert.equal(telemetryJson.includes(task.id), false);
+  assert.equal(telemetryJson.includes(task.title), false);
+  assert.equal(telemetryJson.includes(repoRoot), false);
+  assert.equal(telemetryJson.includes(homePath), false);
+});
+
+test("agent run observes telemetry off while the runner process stays alive", async (t) => {
+  const repoRoot = await mkdtemp(path.join(os.tmpdir(), "agentrail-agent-run-runtime-telemetry-"));
+  const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
+  const harness = await createHarness({
+    submitTask: async (taskId, payload) => {
+      const pullRequest = readPullRequestPayload(payload);
+      return {
+        data: {
+          taskId,
+          submissionId: `sub_${taskId}`,
+          prUrl: "https://github.com/oxnw/agentrail/pull/123",
+          prNumber: 123,
+          head: pullRequest?.head,
+          base: pullRequest?.base,
+          headSha: pullRequest?.headSha,
+        },
+        availableActions: ["view_ci_status", "view_review_feedback"],
+      };
+    },
+  });
+  const captureRequests: any[] = [];
+  const captureServer = createHttpServer((request, response) => {
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      captureRequests.push(JSON.parse(body));
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ ok: true }));
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    captureServer.once("error", reject);
+    captureServer.listen(0, "127.0.0.1", () => {
+      captureServer.off("error", reject);
+      resolve();
+    });
+  });
+  const captureAddress = captureServer.address();
+  if (typeof captureAddress !== "object" || !captureAddress) {
+    throw new Error("Expected telemetry capture server to listen on a TCP address.");
+  }
+
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+  const previousEnv = {
+    AGENTRAIL_HOME: process.env.AGENTRAIL_HOME,
+    AGENTRAIL_TELEMETRY_POSTHOG_KEY: process.env.AGENTRAIL_TELEMETRY_POSTHOG_KEY,
+    AGENTRAIL_TELEMETRY_POSTHOG_HOST: process.env.AGENTRAIL_TELEMETRY_POSTHOG_HOST,
+    AGENTRAIL_TELEMETRY_DISABLED: process.env.AGENTRAIL_TELEMETRY_DISABLED,
+  };
+  process.env.AGENTRAIL_HOME = homePath;
+  process.env.AGENTRAIL_TELEMETRY_POSTHOG_KEY = "phc_runner_runtime_test";
+  process.env.AGENTRAIL_TELEMETRY_POSTHOG_HOST = `http://127.0.0.1:${captureAddress.port}`;
+  delete process.env.AGENTRAIL_TELEMETRY_DISABLED;
+
+  t.after(async () => {
+    await rm(repoRoot, { recursive: true, force: true });
+    await rm(homePath, { recursive: true, force: true });
+    for (const [key, value] of Object.entries(previousEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await harness.close();
+    await new Promise<void>((resolve) => captureServer.close(() => resolve()));
+  });
+
+  await writeSetupRepo(repoRoot, homePath, harness.baseUrl, false);
+  const firstTask = harness.taskQueue.createTask({
+    identifier: "AGEA-RUN-RUNTIME-TELEMETRY-1",
+    title: "First telemetry runtime task",
+    assignee: { id: "agt_runner", name: "Runner" },
+    assigneeAgentId: "agt_runner",
+    status: "todo",
+    availableActions: ["start"],
+  });
+  await writeAgentEnv(homePath, {
+    AGENTRAIL_BASE_URL: harness.baseUrl,
+    AGENTRAIL_API_KEY: harness.apiKey,
+    AGENTRAIL_AGENT_ID: "agt_runner",
+    AGENTRAIL_AGENT_RUNNER: "codex",
+    AGENTRAIL_MAX_CONCURRENT_TASKS: "1",
+    AGENTRAIL_REPO_ALLOWLIST: "oxnw/agentrail",
+  });
+
+  let launchCount = 0;
+  const exitCode = await runCli(["agent", "run", "--max-runs", "2"], {
+    cwd: repoRoot,
+    stdout,
+    stderr,
+    agentRunner: {
+      prepareWorktree: async ({ worktreePath }) => {
+        await initGitWorktree(worktreePath);
+      },
+      launchRunner: async ({ handoffPath, worktreePath }) => {
+        launchCount += 1;
+        await writeFile(path.join(worktreePath, `CHANGELOG-${launchCount}.md`), `run ${launchCount}\n`, "utf8");
+        const commitSha = commitAll(worktreePath, `runner telemetry ${launchCount}`);
+        await writeAgentRailHandoff(handoffPath, {
+          target: "agentrail",
+          summary: `Runner telemetry run ${launchCount}.`,
+          commitSha,
+        });
+
+        if (launchCount === 1) {
+          await waitForCapturedTelemetryCount(captureRequests, 2);
+          const configPath = path.join(homePath, "config.json");
+          const config = JSON.parse(await readFile(configPath, "utf8"));
+          config.telemetry.enabled = false;
+          await writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`, "utf8");
+          harness.taskQueue.createTask({
+            identifier: "AGEA-RUN-RUNTIME-TELEMETRY-2",
+            title: "Second telemetry runtime task",
+            assignee: { id: "agt_runner", name: "Runner" },
+            assigneeAgentId: "agt_runner",
+            status: "todo",
+            availableActions: ["start"],
+          });
+        }
+
+        return {
+          status: "succeeded",
+          exitCode: 0,
+          summary: `Runner telemetry run ${launchCount}.`,
+        };
+      },
+      publishBranch: async () => {},
+    },
+  });
+
+  assert.equal(exitCode, 0, stderr.toString());
+  assert.equal(launchCount, 2);
+  await waitForStableCapturedTelemetryCount(captureRequests, 2);
+  assert.deepEqual(
+    captureRequests.map((request) => request.event),
+    ["runner_wake_attempted", "runner_started"],
+  );
+  const telemetryJson = JSON.stringify(captureRequests);
+  assert.equal(telemetryJson.includes(firstTask.id), false);
+  assert.equal(telemetryJson.includes(firstTask.title), false);
+  assert.equal(telemetryJson.includes(repoRoot), false);
+  assert.equal(telemetryJson.includes(homePath), false);
 });
 
 test("defaultPrepareWorktree starts retry branches from the existing remote task branch", async (t) => {
@@ -2882,6 +3059,7 @@ test("agent run restores protected instruction file modes when runner launch fai
   const harness = await createHarness();
   const stdout = createMemoryWriter();
   const stderr = createMemoryWriter();
+  const telemetryEvents: CapturedTelemetryEvent[] = [];
   const previousHome = process.env.AGENTRAIL_HOME;
   process.env.AGENTRAIL_HOME = homePath;
 
@@ -2917,6 +3095,11 @@ test("agent run restores protected instruction file modes when runner launch fai
     cwd: repoRoot,
     stdout,
     stderr,
+    telemetry: {
+      async capture(eventName, properties = {}) {
+        telemetryEvents.push({ eventName, properties });
+      },
+    },
     agentRunner: {
       prepareWorktree: async ({ worktreePath }) => {
         await initGitWorktree(worktreePath);
@@ -2936,6 +3119,19 @@ test("agent run restores protected instruction file modes when runner launch fai
   const storedTask = harness.taskQueue.getRawTask(task.id);
   assert.equal(storedTask?.status, "blocked");
   assert.equal(storedTask?.blocker?.reason, "runner_execution_failed");
+
+  const runnerFailedEvents = telemetryEvents.filter((event) => event.eventName === "runner_failed");
+  assert.equal(runnerFailedEvents.length, 1);
+  assert.deepEqual(runnerFailedEvents[0].properties, {
+    runner: "codex",
+    failureCategory: "runner_missing",
+  });
+  const telemetryJson = JSON.stringify(telemetryEvents);
+  assert.equal(telemetryJson.includes("runner executable missing"), false);
+  assert.equal(telemetryJson.includes(task.id), false);
+  assert.equal(telemetryJson.includes(task.title), false);
+  assert.equal(telemetryJson.includes(repoRoot), false);
+  assert.equal(telemetryJson.includes(homePath), false);
 });
 
 test("agent run marks a zero-exit runner as failed when it does not write a handoff", async (t) => {
@@ -3192,6 +3388,7 @@ test("agent run blocks before launching Codex when denied read files are present
   const harness = await createHarness({ agentRunStorePath });
   const stdout = createMemoryWriter();
   const stderr = createMemoryWriter();
+  const telemetryEvents: CapturedTelemetryEvent[] = [];
   const previousHome = process.env.AGENTRAIL_HOME;
   process.env.AGENTRAIL_HOME = homePath;
 
@@ -3225,6 +3422,11 @@ test("agent run blocks before launching Codex when denied read files are present
     cwd: repoRoot,
     stdout,
     stderr,
+    telemetry: {
+      async capture(eventName, properties = {}) {
+        telemetryEvents.push({ eventName, properties });
+      },
+    },
     agentRunner: {
       prepareWorktree: async ({ worktreePath }) => {
         await initGitWorktree(worktreePath);
@@ -3250,6 +3452,116 @@ test("agent run blocks before launching Codex when denied read files are present
   assert.equal(run.status, "awaiting_user");
   assert.equal(run.userAction?.reason, "runner_policy_denied_files_present");
   assert.match(run.summary ?? "", /\.env/);
+
+  assert.deepEqual(
+    telemetryEvents.map((event) => event.eventName),
+    ["runner_wake_attempted"],
+  );
+  assert.deepEqual(telemetryEvents[0].properties, {
+    runner: "codex",
+    count: 1,
+  });
+});
+
+test("agent run emits runner_failed when a consumed handoff leaves task state unchanged", async (t) => {
+  const repoRoot = await mkdtemp(path.join(os.tmpdir(), "agentrail-agent-run-handoff-no-progress-"));
+  const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
+  const harness = await createHarness({
+    submitTask: async (taskId) => ({
+      data: { taskId },
+      availableActions: ["submit"],
+    }),
+  });
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+  const telemetryEvents: CapturedTelemetryEvent[] = [];
+  const previousHome = process.env.AGENTRAIL_HOME;
+  process.env.AGENTRAIL_HOME = homePath;
+
+  t.after(async () => {
+    await rm(repoRoot, { recursive: true, force: true });
+    await rm(homePath, { recursive: true, force: true });
+    if (previousHome === undefined) delete process.env.AGENTRAIL_HOME;
+    else process.env.AGENTRAIL_HOME = previousHome;
+    await harness.close();
+  });
+
+  await writeSetupRepo(repoRoot, homePath, harness.baseUrl, false);
+  const task = harness.taskQueue.createTask({
+    identifier: "AGEA-RUN-HANDOFF-NO-PROGRESS",
+    title: "Handoff does not progress task",
+    assignee: { id: "agt_runner", name: "Runner" },
+    assigneeAgentId: "agt_runner",
+    status: "todo",
+    availableActions: ["start"],
+  });
+  await writeAgentEnv(homePath, {
+    AGENTRAIL_BASE_URL: harness.baseUrl,
+    AGENTRAIL_API_KEY: harness.apiKey,
+    AGENTRAIL_AGENT_ID: "agt_runner",
+    AGENTRAIL_AGENT_RUNNER: "codex",
+    AGENTRAIL_MAX_CONCURRENT_TASKS: "1",
+    AGENTRAIL_REPO_ALLOWLIST: "oxnw/agentrail",
+  });
+
+  const exitCode = await runCli(["agent", "run", "--once"], {
+    cwd: repoRoot,
+    stdout,
+    stderr,
+    telemetry: {
+      async capture(eventName, properties = {}) {
+        telemetryEvents.push({ eventName, properties });
+      },
+    },
+    agentRunner: {
+      prepareWorktree: async ({ worktreePath }) => {
+        await initGitWorktree(worktreePath);
+      },
+      launchRunner: async ({ logPath, handoffPath, worktreePath }) => {
+        assert.ok(handoffPath, "handoffPath must be defined");
+        await writeFile(logPath, "runner produced handoff\n", "utf8");
+        await writeFile(path.join(worktreePath, "README.md"), "handoff produced\n", "utf8");
+        const commitSha = commitAll(worktreePath, "runner change");
+        await writeAgentRailHandoff(handoffPath, {
+          target: "agentrail",
+          summary: "Runner produced a handoff.",
+          commitSha,
+        });
+        return {
+          status: "succeeded",
+          exitCode: 0,
+          summary: "Runner produced a handoff.",
+        };
+      },
+      publishBranch: async () => {},
+    },
+  });
+
+  assert.equal(exitCode, 1);
+
+  const runStore = new AgentRunStore({
+    storagePath: path.join(homePath, "stores", "agent-runs.json"),
+  });
+  const [run] = runStore.listRuns();
+  assert.ok(run);
+  assert.equal(run.status, "failed");
+  assert.equal(run.summary, "AgentRail consumed the handoff but task state did not progress to a submitted or reviewable state.");
+  assert.equal(harness.taskQueue.getRawTask(task.id)?.status, "in_progress");
+
+  assert.deepEqual(
+    telemetryEvents.map((event) => event.eventName),
+    ["runner_wake_attempted", "runner_started", "runner_failed"],
+  );
+  assert.deepEqual(telemetryEvents[2].properties, {
+    runner: "codex",
+    failureCategory: "unknown",
+  });
+  const telemetryJson = JSON.stringify(telemetryEvents);
+  assert.equal(telemetryJson.includes(run.summary ?? ""), false);
+  assert.equal(telemetryJson.includes(task.id), false);
+  assert.equal(telemetryJson.includes(task.title), false);
+  assert.equal(telemetryJson.includes(repoRoot), false);
+  assert.equal(telemetryJson.includes(homePath), false);
 });
 
 test("agent run blocks after Codex creates denied write files", async (t) => {
@@ -3886,6 +4198,34 @@ function makeStoredRun(overrides: Partial<AgentRunRecord> & { runId: string }): 
 async function writeAgentEnv(homePath: string, values: Record<string, string>) {
   const lines = Object.entries(values).map(([key, value]) => `${key}=${value}`);
   await writeFile(path.join(homePath, "agent.env"), `${lines.join("\n")}\n`, { mode: 0o600 });
+}
+
+async function waitForCapturedTelemetryCount(captureRequests: unknown[], expectedCount: number) {
+  const started = Date.now();
+  while (Date.now() - started < 3_000) {
+    if (captureRequests.length >= expectedCount) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.equal(captureRequests.length, expectedCount);
+}
+
+async function waitForStableCapturedTelemetryCount(captureRequests: unknown[], expectedCount: number) {
+  const started = Date.now();
+  let lastCount = captureRequests.length;
+  let stableSince = Date.now();
+  while (Date.now() - started < 3_000) {
+    if (captureRequests.length !== lastCount) {
+      lastCount = captureRequests.length;
+      stableSince = Date.now();
+    }
+    if (captureRequests.length === expectedCount && Date.now() - stableSince >= 150) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.equal(captureRequests.length, expectedCount);
 }
 
 async function initGitWorktree(worktreePath: string): Promise<void> {

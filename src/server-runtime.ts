@@ -18,6 +18,7 @@ import { LocalRunnerRoutingClassifier } from "./routing-classifier.ts";
 import type { ConnectedRepo } from "./cli/agentrail-home.ts";
 import { logNarrative, logOperatorNotice } from "./structured-logger.ts";
 import type { TaskRecord } from "./task-store.ts";
+import type { TelemetryClient } from "./telemetry.ts";
 
 export type GitHubIssueImportMode = "from_now" | "backfill";
 
@@ -65,7 +66,8 @@ export function buildRuntime({
   repos = [],
   now,
   eventStore,
-  publicBaseUrl
+  publicBaseUrl,
+  telemetry = null,
 }: {
   githubToken: string | null;
   githubMode?: "real" | "disabled";
@@ -88,6 +90,7 @@ export function buildRuntime({
   now: () => Date;
   eventStore: TaskEventStore;
   publicBaseUrl: string;
+  telemetry?: TelemetryClient | null;
 }) {
   const hasGitHubRuntime = Boolean(githubToken);
 
@@ -111,6 +114,7 @@ export function buildRuntime({
     storagePath: taskStorePath,
     eventStore,
     apiBaseUrl: publicBaseUrl,
+    telemetry,
     delegate: submitAdapter
       ? {
           submitTask: (taskId, payload, idempotencyKey) =>
@@ -147,6 +151,7 @@ export function buildRuntime({
     agentProfileStore,
     routingRuleStore,
     classifier: new LocalRunnerRoutingClassifier({ now }),
+    telemetry,
   });
   const githubIssueIntakeAdapter = new GitHubIssueIntakeAdapter({
     taskQueue: agentQueue,
@@ -154,6 +159,7 @@ export function buildRuntime({
     routingMode: "required",
     repos,
     now,
+    telemetry,
   });
   linearIssueSourceAdapter = new LinearIssueSourceAdapter({
     taskQueue: agentQueue,
@@ -162,6 +168,7 @@ export function buildRuntime({
     linearApiKey,
     webhookSecret: linearWebhookSecret,
     now,
+    telemetry,
   });
   const linearIntakeAdapter = buildLinearIssueRuntimeAdapter(linearIssueSourceAdapter, linearWebhookSecret);
   const { ciStatusAdapter, githubActionsCiAdapter, circleCiStatusAdapter } = buildCiStatusAdapter({

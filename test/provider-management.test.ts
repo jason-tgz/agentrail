@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createServer as createHttpServer } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -44,6 +45,7 @@ test("provider connect github writes provider.env and updates config", async (t)
 
   const stdout = createMemoryWriter();
   const stderr = createMemoryWriter();
+  const telemetryEvents: Array<{ event: string; properties: unknown }> = [];
   const exitCode = await runCli(["provider", "connect", "github"], {
     cwd: repoRoot,
     stdinIsTTY: false,
@@ -51,6 +53,11 @@ test("provider connect github writes provider.env and updates config", async (t)
     stdout,
     stderr,
     providerFetch: fetch as any,
+    telemetry: {
+      capture(event, properties) {
+        telemetryEvents.push({ event, properties });
+      },
+    },
   });
 
   assert.equal(exitCode, 0, stderr.toString());
@@ -67,6 +74,26 @@ test("provider connect github writes provider.env and updates config", async (t)
   const nextConfig = JSON.parse(await readFile(path.join(homePath, "config.json"), "utf8"));
   assert.equal(nextConfig.providers.github.mode, "real");
   assert.equal(nextConfig.providers.github.tokenEnv, "GITHUB_TOKEN");
+  assert.deepEqual(telemetryEvents, [
+    {
+      event: "provider_connect_started",
+      properties: {
+        provider: "github",
+        deliveryMode: "polling",
+      },
+    },
+    {
+      event: "provider_connect_completed",
+      properties: {
+        provider: "github",
+        deliveryMode: "polling",
+        outcome: "ready",
+      },
+    },
+  ]);
+  const serialized = JSON.stringify(telemetryEvents);
+  assert.doesNotMatch(serialized, /ghp_test_provider_token/);
+  assert.doesNotMatch(serialized, /oxnw\/agentrail/);
 });
 
 test("provider connect github in webhook mode registers repo hooks before writing success config", async (t) => {
@@ -394,6 +421,7 @@ test("provider connect circleci blocks when no pipeline definitions are availabl
   });
   const stdout = createMemoryWriter();
   const stderr = createMemoryWriter();
+  const telemetryEvents: Array<{ event: string; properties: unknown }> = [];
   const fetch = createFetchStub([
     { ok: true, status: 200, json: { items: [] } },
     { ok: true, status: 200, json: { items: [] } },
@@ -408,11 +436,36 @@ test("provider connect circleci blocks when no pipeline definitions are availabl
     stdout,
     stderr,
     providerFetch: fetch as any,
+    telemetry: {
+      capture(event, properties) {
+        telemetryEvents.push({ event, properties });
+      },
+    },
   });
 
   assert.equal(exitCode, 1);
   assert.equal(stdout.toString(), "");
   assert.match(stderr.toString(), /did not return any pipeline definitions/u);
+  assert.deepEqual(telemetryEvents, [
+    {
+      event: "provider_connect_started",
+      properties: {
+        provider: "circleci",
+        deliveryMode: "polling",
+      },
+    },
+    {
+      event: "provider_connect_blocked",
+      properties: {
+        provider: "circleci",
+        deliveryMode: "polling",
+        failureCategory: "missing_ci_config",
+      },
+    },
+  ]);
+  const serialized = JSON.stringify(telemetryEvents);
+  assert.doesNotMatch(serialized, /PquHykoWvRFZ8YUqRFv8Ae/);
+  assert.doesNotMatch(serialized, /did not return any pipeline definitions/u);
 });
 
 test("provider list shows CircleCI trigger configuration", async (t) => {
@@ -853,6 +906,171 @@ test("provider connect github fails when GitHub rejects the token", async (t) =>
   assert.equal(exitCode, 1);
   assert.equal(stdout.toString(), "");
   assert.match(stderr.toString(), /GitHub connection test failed: GitHub rejected the token\./);
+  await assert.rejects(readFile(path.join(homePath, "provider.env"), "utf8"));
+});
+
+test("provider connect captures blocked telemetry when connector throws", async (t) => {
+  const { repoRoot, homePath } = await setupProviderTest(t, {
+    GITHUB_TOKEN: "ghp_connector_throw_token",
+  });
+  await mkdir(path.join(homePath, "provider.env"));
+  const fetch = createFetchStub([
+    {
+      ok: true,
+      status: 200,
+      json: { login: "octocat" },
+    },
+  ]);
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+  const telemetryEvents: Array<{ event: string; properties: unknown }> = [];
+
+  const exitCode = await runCli(["provider", "connect", "github"], {
+    cwd: repoRoot,
+    stdinIsTTY: false,
+    stdoutIsTTY: false,
+    stdout,
+    stderr,
+    providerFetch: fetch as any,
+    telemetry: {
+      capture(event, properties) {
+        telemetryEvents.push({ event, properties });
+      },
+    },
+  });
+
+  assert.equal(exitCode, 1);
+  assert.equal(stdout.toString(), "");
+  assert.match(stderr.toString(), /provider\.env/u);
+  assert.deepEqual(telemetryEvents, [
+    {
+      event: "provider_connect_started",
+      properties: {
+        provider: "github",
+        deliveryMode: "polling",
+      },
+    },
+    {
+      event: "provider_connect_blocked",
+      properties: {
+        provider: "github",
+        deliveryMode: "polling",
+        failureCategory: "unknown",
+      },
+    },
+  ]);
+  assert.doesNotMatch(JSON.stringify(telemetryEvents), /ghp_connector_throw_token/u);
+});
+
+test("provider connect rejects telemetry environment names for provider tokens", async (t) => {
+  const { repoRoot, homePath } = await setupProviderTest(t, {
+    AGENTRAIL_TELEMETRY_POSTHOG_KEY: "ghp_must_not_be_used_as_telemetry_key",
+  });
+  const fetch = createFetchStub([]);
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+
+  const exitCode = await runCli(["provider", "connect", "github", "--token-env", "AGENTRAIL_TELEMETRY_POSTHOG_KEY"], {
+    cwd: repoRoot,
+    stdinIsTTY: false,
+    stdoutIsTTY: false,
+    stdout,
+    stderr,
+    providerFetch: fetch as any,
+  });
+
+  assert.equal(exitCode, 1);
+  assert.equal(stdout.toString(), "");
+  assert.match(stderr.toString(), /--token-env AGENTRAIL_TELEMETRY_POSTHOG_KEY is reserved for AgentRail telemetry/u);
+  assert.equal(fetch.calls.length, 0);
+  await assert.rejects(readFile(path.join(homePath, "provider.env"), "utf8"));
+});
+
+test("provider connect rejects reserved token env before telemetry capture", async (t) => {
+  const captureRequests: any[] = [];
+  const captureServer = createHttpServer((request, response) => {
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      captureRequests.push(JSON.parse(body));
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ ok: true }));
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    captureServer.once("error", reject);
+    captureServer.listen(0, "127.0.0.1", () => {
+      captureServer.off("error", reject);
+      resolve();
+    });
+  });
+  const captureAddress = captureServer.address();
+  if (typeof captureAddress !== "object" || !captureAddress) {
+    throw new Error("Expected telemetry capture server to listen on a TCP address.");
+  }
+  t.after(async () => {
+    await new Promise<void>((resolve) => captureServer.close(() => resolve()));
+  });
+
+  const { repoRoot, homePath } = await setupProviderTest(t, {
+    AGENTRAIL_TELEMETRY_POSTHOG_KEY: "ghp_provider_secret_must_not_be_api_key",
+    AGENTRAIL_TELEMETRY_POSTHOG_HOST: `http://127.0.0.1:${captureAddress.port}`,
+  });
+  const fetch = createFetchStub([]);
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+
+  const exitCode = await runCli(["provider", "connect", "github", "--token-env", "AGENTRAIL_TELEMETRY_POSTHOG_KEY"], {
+    cwd: repoRoot,
+    stdinIsTTY: false,
+    stdoutIsTTY: false,
+    stdout,
+    stderr,
+    providerFetch: fetch as any,
+  });
+
+  assert.equal(exitCode, 1);
+  assert.equal(stdout.toString(), "");
+  assert.match(stderr.toString(), /--token-env AGENTRAIL_TELEMETRY_POSTHOG_KEY is reserved for AgentRail telemetry/u);
+  assert.equal(fetch.calls.length, 0);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual(captureRequests, []);
+  await assert.rejects(readFile(path.join(homePath, "provider.env"), "utf8"));
+});
+
+test("provider connect rejects telemetry environment names for webhook secrets", async (t) => {
+  const { repoRoot, homePath } = await setupProviderTest(t, {
+    GITHUB_TOKEN: "ghp_webhook_token",
+    AGENTRAIL_TELEMETRY_DISABLED: "github_webhook_secret_must_not_control_telemetry",
+  }, { baseUrl: "https://agentrail.example.com" });
+  const fetch = createFetchStub([]);
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+
+  const exitCode = await runCli([
+    "provider",
+    "connect",
+    "github",
+    "--delivery-mode",
+    "webhook",
+    "--webhook-secret-env",
+    "AGENTRAIL_TELEMETRY_DISABLED",
+  ], {
+    cwd: repoRoot,
+    stdinIsTTY: false,
+    stdoutIsTTY: false,
+    stdout,
+    stderr,
+    providerFetch: fetch as any,
+  });
+
+  assert.equal(exitCode, 1);
+  assert.equal(stdout.toString(), "");
+  assert.match(stderr.toString(), /--webhook-secret-env AGENTRAIL_TELEMETRY_DISABLED is reserved for AgentRail telemetry/u);
+  assert.equal(fetch.calls.length, 0);
   await assert.rejects(readFile(path.join(homePath, "provider.env"), "utf8"));
 });
 

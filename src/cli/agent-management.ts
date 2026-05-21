@@ -9,6 +9,7 @@ import { runDoctor } from "./doctor.ts";
 import {
   currentAgentEnvPathForHome,
   managedAgentEnvPathForHome,
+  normalizeSetupConfigLike,
   operatorEnvPathForHome,
   primaryRepoFromConfig,
   readSetupConfigFromHome,
@@ -16,6 +17,13 @@ import {
   resolveAgentRailHome,
   type ConnectedRepo,
 } from "./agentrail-home.ts";
+import {
+  captureCliTelemetry,
+  createCliTelemetry,
+  safeTelemetryRoutingMode,
+  safeTelemetryRunner,
+  type CliTelemetryHook,
+} from "./telemetry-hook.ts";
 import { createPromptSession, type PromptChoice, type PromptSession } from "./prompt.ts";
 import { detectRepoContext } from "./repo-detection.ts";
 import type { DetectedRepoContext } from "./setup-config.ts";
@@ -67,6 +75,7 @@ export interface RunAgentCommandOptions {
   createPrompt?: () => PromptSession;
   bootstrapSummaryMode?: boolean;
   agentEnvBaseUrl?: string;
+  telemetry?: CliTelemetryHook;
 }
 
 interface SetupConfigLike {
@@ -82,6 +91,12 @@ interface SetupConfigLike {
       fallbackBehavior?: string;
       timeoutMs?: number;
     };
+  };
+  telemetry?: {
+    enabled?: boolean;
+    installId?: string;
+    provider?: string;
+    host?: string;
   };
   repos?: ConnectedRepo[];
 }
@@ -407,6 +422,7 @@ export async function runAgentCreate(argv: string[], options: RunAgentCommandOpt
   const setupConfig = flags.configPath
     ? await readSetupConfig(path.resolve(cwd, flags.configPath))
     : await readSetupConfigFromHome(homePath);
+  const telemetry = createCliTelemetry(setupConfig, options.telemetry);
   const prompt = shouldPrompt(options, flags)
     ? (options.createPrompt ?? (() => createPromptSession()))()
     : null;
@@ -561,6 +577,7 @@ export async function runAgentCreate(argv: string[], options: RunAgentCommandOpt
       stdout,
       stderr,
       silent: Boolean(options.bootstrapSummaryMode),
+      telemetry,
     });
     if (doctorExitCode !== 0) {
       if (createdKeyId) {
@@ -580,6 +597,12 @@ export async function runAgentCreate(argv: string[], options: RunAgentCommandOpt
       setDefaultEnv: inputs.setDefaultEnv,
       agentLabel: inputs.name,
       prompt,
+    });
+
+    await captureCliTelemetry(telemetry, "agent_created", {
+      runner: safeTelemetryRunner(inputs.runner),
+      ...(safeTelemetryRoutingMode(setupConfig?.routing?.mode) ? { routingMode: safeTelemetryRoutingMode(setupConfig?.routing?.mode) } : {}),
+      count: inputs.repoAllowlist.length,
     });
 
     if (options.bootstrapSummaryMode) {
@@ -635,6 +658,7 @@ export async function runAgentUpdate(argv: string[], options: RunAgentCommandOpt
   const setupConfig = flags.configPath
     ? await readSetupConfig(path.resolve(cwd, flags.configPath))
     : await readSetupConfigFromHome(homePath);
+  const telemetry = createCliTelemetry(setupConfig, options.telemetry);
   const prompt = shouldPrompt(options, flags)
     ? (options.createPrompt ?? (() => createPromptSession()))()
     : null;
@@ -789,7 +813,7 @@ export async function runAgentUpdate(argv: string[], options: RunAgentCommandOpt
     if (!routingResult.mutated || setupConfig?.routing?.mode === "ai_assist") {
       doctorArgs.push("--skip-routing-check");
     }
-    const doctorExitCode = await runDoctor(doctorArgs, { cwd, stdout, stderr });
+    const doctorExitCode = await runDoctor(doctorArgs, { cwd, stdout, stderr, telemetry });
     if (doctorExitCode !== 0) {
       return doctorExitCode;
     }
@@ -1534,7 +1558,8 @@ function renderCreateRecoveryBlock({
 async function readSetupConfig(configPath: string): Promise<SetupConfigLike | null> {
   try {
     const content = await readFile(configPath, "utf8");
-    return JSON.parse(content) as SetupConfigLike;
+    const parsed = JSON.parse(content) as unknown;
+    return parsed && typeof parsed === "object" ? normalizeSetupConfigLike(parsed as SetupConfigLike) : null;
   } catch {
     return null;
   }

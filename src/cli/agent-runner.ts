@@ -31,6 +31,14 @@ import {
 import { withTemporaryLocalServer } from "./local-bootstrap.ts";
 import type { SetupConfig } from "./setup-config.ts";
 import type { TaskBlocker, TaskPriority, TaskStatus } from "../task-store.ts";
+import type {
+  TelemetryClient,
+  TelemetryEventName,
+  TelemetryFailureCategory,
+  TelemetryProperties,
+  TelemetryTaskStatus,
+} from "../telemetry.ts";
+import { createCliTelemetry, safeTelemetryRunner } from "./telemetry-hook.ts";
 
 interface Writer {
   write(chunk: string | Uint8Array): boolean;
@@ -62,6 +70,7 @@ export interface AgentRunnerHooks {
   prepareWorktree?: (params: PrepareWorktreeParams) => Promise<void>;
   sleep?: (ms: number) => Promise<void>;
   now?: () => Date;
+  telemetry?: TelemetryClient;
 }
 
 export interface RunAgentRunnerOptions extends AgentRunnerHooks {
@@ -287,6 +296,7 @@ export async function runAgentRun(argv: string[], options: RunAgentRunnerOptions
 
   const homePath = resolveAgentRailHome({ cwd: options.cwd, explicitHome: null });
   const setupConfig = await readSetupConfigFromHome(homePath);
+  const telemetry = createRunnerTelemetry(homePath, options.telemetry);
   const envState = await readAgentEnvFile({
     cwd: options.cwd,
     homePath,
@@ -308,6 +318,7 @@ export async function runAgentRun(argv: string[], options: RunAgentRunnerOptions
     setupConfig,
     envState,
     baseUrl: effectiveBaseUrl,
+    telemetry,
   });
 
   if (isTemporaryLocalRunnerConfig(setupConfig) && sameServerBaseUrl(baseUrl, setupConfig.server.baseUrl)) {
@@ -522,6 +533,7 @@ async function executeAgentRun({
   prepareWorktree = defaultPrepareWorktree,
   sleep = defaultSleep,
   now = () => new Date(),
+  telemetry,
 }: RunAgentRunnerOptions & {
   flags: AgentRunFlags;
   homePath: string;
@@ -614,6 +626,10 @@ async function executeAgentRun({
       limit: availableRunSlots,
     });
     const nextTasks = queuePlan.selectedTasks.map((entry) => entry.task);
+    captureRunnerTelemetry(telemetry, "runner_wake_attempted", {
+      runner: safeTelemetryRunner(runner),
+      count: nextTasks.length,
+    });
 
     if (nextTasks.length === 0) {
       if (flags.once) {
@@ -665,6 +681,7 @@ async function executeAgentRun({
           fetchImpl,
           runnerTimeoutMs,
           runnerPolicy: setupConfig?.runnerPolicy ?? null,
+          telemetry,
         });
       } catch (error) {
         hadFailure = true;
@@ -784,6 +801,7 @@ async function executeSingleTaskRun({
   fetchImpl,
   runnerTimeoutMs,
   runnerPolicy,
+  telemetry,
 }: {
   agentId: string;
   runner: string;
@@ -803,6 +821,7 @@ async function executeSingleTaskRun({
   fetchImpl: typeof globalThis.fetch;
   runnerTimeoutMs: number;
   runnerPolicy?: RunnerExecutionPolicyLike | null;
+  telemetry?: TelemetryClient;
 }): Promise<AgentRunRecord> {
   const timestamp = now().toISOString();
   const runId = `run_${crypto.randomBytes(6).toString("hex")}`;
@@ -905,6 +924,7 @@ async function executeSingleTaskRun({
   }
 
   let filesystemSnapshot: RunnerPolicyFilesystemSnapshot | null = null;
+  let runnerFailureCaptured = false;
 
   try {
     await prepareWorktree({
@@ -977,6 +997,7 @@ async function executeSingleTaskRun({
     await hardenProtectedInstructionFiles(runnerPlan);
     await writeRunnerPolicyGeneratedFiles(runnerPlan);
 
+    captureRunnerTelemetry(telemetry, "runner_started", buildRunnerStartedTelemetryProperties(runner, task.status));
     const result = await launchRunner({
       runner,
       executable: runnerPlan.executable,
@@ -993,6 +1014,13 @@ async function executeSingleTaskRun({
       timeoutMs: runnerTimeoutMs,
       env: runnerPlan.env,
     });
+    if (result.status === "failed") {
+      captureRunnerTelemetry(telemetry, "runner_failed", {
+        runner: safeTelemetryRunner(runner),
+        failureCategory: classifyRunnerFailure(result.summary),
+      });
+      runnerFailureCaptured = true;
+    }
     await archiveRunnerMailbox({
       runnerReportPath,
       reportPath,
@@ -1040,6 +1068,13 @@ async function executeSingleTaskRun({
       runStore,
       reportPath,
     });
+    if (finalResult.status === "failed" && !runnerFailureCaptured) {
+      captureRunnerTelemetry(telemetry, "runner_failed", {
+        runner: safeTelemetryRunner(runner),
+        failureCategory: classifyRunnerFailure(finalResult.summary),
+      });
+      runnerFailureCaptured = true;
+    }
     const completed = runStore.updateRun(runId, {
       status: finalResult.status,
       exitCode: finalResult.exitCode,
@@ -1055,6 +1090,12 @@ async function executeSingleTaskRun({
     }
     return completed;
   } catch (error) {
+    if (!runnerFailureCaptured) {
+      captureRunnerTelemetry(telemetry, "runner_failed", {
+        runner: safeTelemetryRunner(runner),
+        failureCategory: classifyRunnerFailure(error),
+      });
+    }
     if (runnerPlan && filesystemSnapshot) {
       try {
         await restoreProtectedInstructionFileModes(runnerPlan, filesystemSnapshot);
@@ -1095,6 +1136,88 @@ async function executeSingleTaskRun({
     }
     throw error;
   }
+}
+
+function createRunnerTelemetry(homePath: string, injectedTelemetry: TelemetryClient | undefined): TelemetryClient {
+  if (injectedTelemetry) {
+    return {
+      async capture(eventName, properties = {}) {
+        await Promise.resolve(injectedTelemetry.capture(eventName, properties));
+      },
+    };
+  }
+
+  return {
+    async capture(eventName, properties = {}) {
+      const setupConfig = await readSetupConfigFromHome(homePath);
+      const telemetry = createCliTelemetry(setupConfig);
+      await Promise.resolve(telemetry.capture(eventName, properties));
+    },
+  };
+}
+
+function captureRunnerTelemetry(
+  telemetry: TelemetryClient | undefined,
+  eventName: TelemetryEventName,
+  properties: TelemetryProperties,
+): void {
+  try {
+    const result = telemetry?.capture(eventName, properties);
+    if (result) {
+      void result.catch(() => {});
+    }
+  } catch {
+    // Telemetry must never affect runner behavior.
+  }
+}
+
+function buildRunnerStartedTelemetryProperties(runner: string, taskStatus: unknown): TelemetryProperties {
+  const safeTaskStatus = safeTelemetryTaskStatus(taskStatus);
+  return {
+    runner: safeTelemetryRunner(runner),
+    ...(safeTaskStatus ? { taskStatus: safeTaskStatus } : { outcome: "unknown" }),
+  };
+}
+
+function safeTelemetryTaskStatus(value: unknown): TelemetryTaskStatus | undefined {
+  switch (value) {
+    case "todo":
+    case "in_progress":
+    case "in_review":
+    case "blocked":
+    case "done":
+    case "cancelled":
+      return value;
+    default:
+      return undefined;
+  }
+}
+
+function classifyRunnerFailure(error: unknown): TelemetryFailureCategory {
+  const text = runnerFailureText(error);
+  if (/\b(etimedout|timeout|timed out)\b/u.test(text)) {
+    return "runner_timeout";
+  }
+  if (/\b(eacces|eperm)\b/u.test(text) || /sandbox|permission|denied/u.test(text)) {
+    return "sandbox_blocked";
+  }
+  if (/\b(enoent)\b/u.test(text) || /not found|command not found|executable|missing/u.test(text)) {
+    return "runner_missing";
+  }
+  return "unknown";
+}
+
+function runnerFailureText(error: unknown): string {
+  const parts: string[] = [];
+  if (isRecord(error) && typeof error.code === "string") {
+    parts.push(error.code);
+  }
+  if (error instanceof Error) {
+    parts.push(error.name, error.message);
+  } else if (typeof error === "string") {
+    parts.push(error);
+  }
+  return parts.join(" ").toLowerCase();
 }
 
 function buildRunnerFailureBlocker(message: string, runId: string): BlockedReportMetadata {

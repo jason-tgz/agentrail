@@ -27,6 +27,18 @@ function createControlPlane(classifier: RoutingClassifier | null = null) {
   return { routing, taskQueue };
 }
 
+function createTelemetryRecorder() {
+  const events: Array<{ event: string; properties: Record<string, unknown> | undefined }> = [];
+  return {
+    events,
+    telemetry: {
+      async capture(event: string, properties?: Record<string, unknown>) {
+        events.push({ event, properties });
+      },
+    },
+  };
+}
+
 function makeSnapshot(overrides: Partial<ProviderIssueSnapshot> = {}): ProviderIssueSnapshot {
   return {
     provider: "github",
@@ -133,6 +145,122 @@ test("RoutingControlPlane deterministically assigns and persists routing metadat
   assert.equal(stored?.routingDecisionId, decision.id);
   assert.equal(stored?.routingConfidence, 0.99);
   assert.equal(stored?.routingReason?.matchedRules[0]?.id, "rule_architecture_to_cto");
+});
+
+test("RoutingControlPlane emits safe telemetry for assigned provider issue routing", async () => {
+  const eventStore = new TaskEventStore({ now });
+  const taskQueue = new AgentTaskQueue({ now, eventStore });
+  const telemetry = createTelemetryRecorder();
+  const routing = new RoutingControlPlane({
+    now,
+    taskQueue,
+    telemetry: telemetry.telemetry as any,
+  });
+  seedProfile(routing, "agt_cto");
+  seedRuleSet(routing, [
+    {
+      id: "rule_architecture_to_cto",
+      name: "Architecture and API ownership",
+      enabled: true,
+      priority: 10,
+      conditions: {
+        repositories: ["oxnw/agentrail"],
+        labelsAny: ["architecture", "api"],
+        issueTypes: ["architecture"],
+        capabilityTagsAll: ["api-design"],
+      },
+      target: { type: "agent", id: "agt_cto" },
+      confidence: 0.99,
+      explanation: "Repo and architecture labels map to CTO ownership.",
+    },
+  ]);
+
+  await routing.ingestProviderIssue(makeSnapshot({
+    title: "Private customer escalation text",
+    bodyPreview: "Full issue text must not leave the process.",
+  }), "route_telemetry_safe");
+
+  assert.deepEqual(telemetry.events, [
+    {
+      event: "task_routed",
+      properties: {
+        provider: "github",
+        routingMode: "rules_only",
+        outcome: "assigned",
+      },
+    },
+    {
+      event: "task_assigned",
+      properties: {
+        provider: "github",
+        routingMode: "rules_only",
+        outcome: "assigned",
+        assignmentSource: "deterministic_rule",
+      },
+    },
+  ]);
+  const serialized = JSON.stringify(telemetry.events);
+  assert.doesNotMatch(serialized, /agt_cto/u);
+  assert.doesNotMatch(serialized, /Private customer escalation/u);
+  assert.doesNotMatch(serialized, /Full issue text/u);
+  assert.doesNotMatch(serialized, /oxnw\/agentrail/u);
+  assert.doesNotMatch(serialized, /github:oxnw\/agentrail:issues\/99/u);
+});
+
+test("RoutingControlPlane does not re-emit task_assigned telemetry when re-routing to the same agent", async () => {
+  const eventStore = new TaskEventStore({ now });
+  const taskQueue = new AgentTaskQueue({ now, eventStore });
+  const telemetry = createTelemetryRecorder();
+  const routing = new RoutingControlPlane({
+    now,
+    taskQueue,
+    telemetry: telemetry.telemetry as any,
+  });
+  seedProfile(routing, "agt_cto");
+  seedRuleSet(routing, [
+    {
+      id: "rule_architecture_to_cto",
+      name: "Architecture and API ownership",
+      enabled: true,
+      priority: 10,
+      conditions: {
+        repositories: ["oxnw/agentrail"],
+        labelsAny: ["architecture", "api"],
+        issueTypes: ["architecture"],
+        capabilityTagsAll: ["api-design"],
+      },
+      target: { type: "agent", id: "agt_cto" },
+      confidence: 0.99,
+      explanation: "Repo and architecture labels map to CTO ownership.",
+    },
+  ]);
+
+  const first = await routing.ingestProviderIssue(makeSnapshot(), "route_telemetry_first");
+  const second = await routing.ingestProviderIssue(makeSnapshot({
+    sourceVersion: "2026-05-05T12:01:00Z:delivery-02",
+    labels: ["architecture", "api", "refreshed"],
+  }), "route_telemetry_second");
+
+  assert.equal(second.taskId, first.taskId);
+  assert.equal(taskQueue.getRawTask(first.taskId!)?.assigneeAgentId, "agt_cto");
+  assert.deepEqual(
+    telemetry.events.filter((event) => event.event === "task_routed").map((event) => event.properties),
+    [
+      { provider: "github", routingMode: "rules_only", outcome: "assigned" },
+      { provider: "github", routingMode: "rules_only", outcome: "assigned" },
+    ],
+  );
+  assert.deepEqual(
+    telemetry.events.filter((event) => event.event === "task_assigned").map((event) => event.properties),
+    [
+      {
+        provider: "github",
+        routingMode: "rules_only",
+        outcome: "assigned",
+        assignmentSource: "deterministic_rule",
+      },
+    ],
+  );
 });
 
 test("RoutingControlPlane preserves provider repository default branch on routed task source", async () => {
