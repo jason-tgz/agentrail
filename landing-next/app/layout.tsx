@@ -43,7 +43,7 @@ export const metadata: Metadata = {
       {
         url: "/og-image.png",
         width: 1200,
-        height: 630,
+        height: 600,
         alt: "AgentRail — Coding agents that close tickets, end-to-end",
       },
     ],
@@ -52,7 +52,13 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: TITLE,
     description: DESCRIPTION,
-    images: ["/og-image.png"],
+    images: [
+      {
+        url: "/og-image.png",
+        alt: "AgentRail — Coding agents that close tickets, end-to-end",
+      },
+    ],
+    site: "@onixnw",
     creator: "@onixnw",
   },
   robots: {
