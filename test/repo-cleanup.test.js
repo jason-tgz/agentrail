@@ -95,6 +95,22 @@ test("root package does not depend on its own published CLI package", async () =
   assert.equal(packageLock.packages?.[`node_modules/${packageName}`], undefined);
 });
 
+test("npm package references do not use the deprecated @agentrail scope", async () => {
+  const files = await listTextFiles(".");
+  const violations = [];
+  const deprecatedScopePattern = /@agentrail(?:\/|\\\/|%2[fF])/g;
+
+  for (const filePath of files) {
+    const content = await readFile(filePath, "utf8");
+    if (deprecatedScopePattern.test(content)) {
+      violations.push(filePath);
+    }
+    deprecatedScopePattern.lastIndex = 0;
+  }
+
+  assert.deepEqual(violations.sort(), []);
+});
+
 test("npm package content guard rejects sensitive file paths", () => {
   assert.deepEqual(findForbiddenPackageFiles([
     "LICENSE",
@@ -190,6 +206,33 @@ async function listSourceFiles(root) {
     if (entry.isDirectory()) {
       files.push(...await listSourceFiles(entryPath));
     } else if (entry.isFile() && /\.(js|ts)$/.test(entry.name)) {
+      files.push(entryPath);
+    }
+  }
+
+  return files;
+}
+
+async function listTextFiles(root) {
+  const ignoredDirectories = new Set([
+    ".git",
+    "browser-artifacts",
+    "coverage",
+    "dist",
+    "generated",
+    "node_modules",
+  ]);
+  const textFilePattern = /\.(cjs|css|html|js|json|md|mjs|ts|tsx|txt|yaml|yml)$/;
+  const entries = await readdir(root, { withFileTypes: true });
+  const files = [];
+
+  for (const entry of entries) {
+    const entryPath = path.join(root, entry.name);
+    if (entry.isDirectory()) {
+      if (!ignoredDirectories.has(entry.name)) {
+        files.push(...await listTextFiles(entryPath));
+      }
+    } else if (entry.isFile() && textFilePattern.test(entry.name)) {
       files.push(entryPath);
     }
   }

@@ -9,7 +9,7 @@
         "glob": "docs/api/task-lifecycle.openapi.yaml",
         "output": "#{cwd}/generated/sdk/typescript",
         "additionalProperties": {
-          "npmName": "@agentrail/task-lifecycle-sdk",
+          "npmName": "@agentrail-core/task-lifecycle-sdk",
           "npmVersion": "0.1.0",
           "supportsES6": true,
           "stringEnums": true,

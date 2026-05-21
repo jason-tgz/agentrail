@@ -1,17 +1,17 @@
-# @agentrail/sdk
+# @agentrail-core/sdk
 
 TypeScript SDK for the AgentRail Task Lifecycle API.
 
 ## Install
 
 ```bash
-npm install @agentrail/sdk
+npm install @agentrail-core/sdk
 ```
 
 ## Quickstart
 
 ```typescript
-import { AgentRailClient } from "@agentrail/sdk";
+import { AgentRailClient } from "@agentrail-core/sdk";
 
 const client = new AgentRailClient({
   baseUrl: "https://your-agentrail-instance.com",
@@ -51,7 +51,7 @@ for await (const page of client.paginateTasks("my-username")) {
 ## Webhooks
 
 ```typescript
-import { verifyWebhookSignature, WebhookRouter } from "@agentrail/sdk";
+import { verifyWebhookSignature, WebhookRouter } from "@agentrail-core/sdk";
 
 // Register a webhook
 await client.registerWebhook("https://my-server.com/hooks", [
@@ -79,7 +79,7 @@ app.post("/hooks", (req, res) => {
 ## Error Handling
 
 ```typescript
-import { AgentRailError, NetworkError, TimeoutError } from "@agentrail/sdk";
+import { AgentRailError, NetworkError, TimeoutError } from "@agentrail-core/sdk";
 
 try {
   await client.getTask("nonexistent");
