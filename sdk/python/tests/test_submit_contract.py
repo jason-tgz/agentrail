@@ -59,6 +59,10 @@ class TaskSubmitContractTest(unittest.TestCase):
                 "submissionId": "ghpr_42",
                 "taskId": "tsk_123",
                 "status": "in_review",
+                "owner": "oxnw",
+                "repo": "agentrail",
+                "ciProvider": "github_actions",
+                "codeReviewPolicy": "always_require",
                 "prUrl": "https://github.com/oxnw/agentrail/pull/42",
                 "prNumber": 42,
                 "head": "agentrail/task-123",
@@ -71,6 +75,7 @@ class TaskSubmitContractTest(unittest.TestCase):
         )
 
         self.assertEqual(response.data.head_sha, "abc123")
+        self.assertEqual(response.data.code_review_policy.value, "always_require")
 
     def test_task_detail_exposes_routing_metadata(self) -> None:
         response = TaskDetailResponse(

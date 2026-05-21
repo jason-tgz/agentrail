@@ -5,6 +5,7 @@ import type { RoutingClassifier, RoutingClassifierCandidate, RoutingClassifierOu
 import { TaskLifecycleError } from "./task-lifecycle-errors.ts";
 import type { TaskAssignmentSource, TaskProviderIssueSnapshot, TaskRecord } from "./task-store.ts";
 import type { TaskSource } from "./task-source.ts";
+import { normalizeCodeReviewPolicy, type CodeReviewPolicy } from "./code-review-policy.ts";
 import {
   MAX_ROUTING_CLASSIFIER_TIMEOUT_MS,
   MIN_ROUTING_CLASSIFIER_TIMEOUT_MS,
@@ -15,6 +16,7 @@ export interface ProviderRepository {
   owner: string;
   name: string;
   defaultBranch: string;
+  codeReviewPolicy?: CodeReviewPolicy;
 }
 
 export interface ProviderIssueSnapshot {
@@ -310,7 +312,7 @@ const SNAPSHOT_FIELDS = new Set([
   "capabilityTags",
   "links",
 ]);
-const REPOSITORY_FIELDS = new Set(["provider", "owner", "name", "defaultBranch"]);
+const REPOSITORY_FIELDS = new Set(["provider", "owner", "name", "defaultBranch", "codeReviewPolicy"]);
 const LINKS_FIELDS = new Set(["providerIssue"]);
 const ACTIVE_TASK_STATUSES = new Set(["todo", "in_progress", "in_review", "blocked"]);
 const RETRYABLE_AI_ROUTING_CONFLICTS = new Set([
@@ -1192,6 +1194,7 @@ export class RoutingControlPlane {
           owner: snapshot.repository.owner,
           repo: snapshot.repository.name,
           baseBranch: snapshot.repository.defaultBranch,
+          codeReviewPolicy: normalizeCodeReviewPolicy(snapshot.repository.codeReviewPolicy),
           issueNumber: this.extractIssueNumber(snapshot.providerIssueId),
           labels: clone(snapshot.labels),
           deliveryId: snapshot.sourceVersion,

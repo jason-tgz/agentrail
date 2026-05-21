@@ -62,6 +62,8 @@ export type TaskSubmitMode = "adapter_managed" | "artifact";
 
 export type TaskSubmissionAction = "created" | "existing" | "accepted";
 
+export type CodeReviewPolicy = "github_rules" | "always_require" | "never_require";
+
 /**
  * AgentRail task status values accepted by the Linear workflow-state sync API.
  * Linear states are normalized onto the shared `TaskStatus` vocabulary, such as
@@ -336,6 +338,10 @@ export interface TaskSubmissionData {
   taskId: string;
   status: "in_review";
   reviewRoute?: { participants: ReviewParticipant[] };
+  owner?: string | null;
+  repo?: string | null;
+  ciProvider?: string | null;
+  codeReviewPolicy?: CodeReviewPolicy;
   prUrl?: string;
   prNumber?: number;
   head?: string | null;

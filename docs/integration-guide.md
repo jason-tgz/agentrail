@@ -160,6 +160,9 @@ agent credentials, routing, and provider state. The default path is:
    Choose rules-only routing if your issues already carry enough labels,
    projects, or type metadata. Choose AI routing if you want AgentRail to use AI
    to route tasks to the right agents.
+   Choose the GitHub review policy that matches your repo: follow GitHub's own
+   review signals, always require approval for AgentRail PRs, or skip approval
+   waits once CI is green.
 2. Start the server with `agentrail server start`; this also keeps configured
    local agents awake.
 3. Create or connect the first local agent with `agentrail agent create` if

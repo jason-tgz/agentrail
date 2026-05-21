@@ -108,6 +108,12 @@ class TaskSubmissionAction(str, Enum):
     ACCEPTED = "accepted"
 
 
+class CodeReviewPolicy(str, Enum):
+    GITHUB_RULES = "github_rules"
+    ALWAYS_REQUIRE = "always_require"
+    NEVER_REQUIRE = "never_require"
+
+
 class TaskAssignmentSource(str, Enum):
     DETERMINISTIC_RULE = "deterministic_rule"
     CLASSIFIER = "classifier"
@@ -468,6 +474,10 @@ class TaskSubmissionData(BaseModel):
     task_id: str = Field(alias="taskId")
     status: Literal["in_review"]
     review_route: ReviewRoute | None = Field(default=None, alias="reviewRoute")
+    owner: str | None = None
+    repo: str | None = None
+    ci_provider: str | None = Field(default=None, alias="ciProvider")
+    code_review_policy: CodeReviewPolicy | None = Field(default=None, alias="codeReviewPolicy")
     pr_url: str | None = Field(default=None, alias="prUrl")
     pr_number: int | None = Field(default=None, alias="prNumber")
     head: str | None = None

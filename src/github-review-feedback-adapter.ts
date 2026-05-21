@@ -1,5 +1,6 @@
 import { resolveTaskSource } from "./task-source-resolution.ts";
 import type { TaskRecord } from "./task-store.ts";
+import { normalizeCodeReviewPolicy, type CodeReviewPolicy } from "./code-review-policy.ts";
 
 const DEFAULT_GITHUB_API_BASE_URL = "https://api.github.com";
 const MAX_COMMENTS = 100;
@@ -24,11 +25,13 @@ export class GitHubReviewFeedbackAdapter {
   declare fetch: typeof globalThis.fetch;
   declare apiBaseUrl: string;
   declare getTask: ((taskId: string) => TaskRecord | null) | null;
+  declare repos: Array<{ slug: string; codeReviewPolicy?: CodeReviewPolicy | string }> | null;
   constructor({
     getTask = null,
     githubToken = process.env.GITHUB_TOKEN,
     fetch = globalThis.fetch,
-    apiBaseUrl = DEFAULT_GITHUB_API_BASE_URL
+    apiBaseUrl = DEFAULT_GITHUB_API_BASE_URL,
+    repos = [],
   } = {}) {
     if (typeof fetch !== "function") {
       throw new TypeError("GitHubReviewFeedbackAdapter requires a fetch implementation.");
@@ -38,6 +41,7 @@ export class GitHubReviewFeedbackAdapter {
     this.githubToken = githubToken;
     this.fetch = fetch;
     this.apiBaseUrl = apiBaseUrl.replace(/\/$/, "");
+    this.repos = Array.isArray(repos) ? repos : [];
   }
 
   async getTaskReviewFeedback(taskId) {
@@ -58,7 +62,7 @@ export class GitHubReviewFeedbackAdapter {
       this.getCombinedStatus(source),
     ]);
 
-    const latestDecision = deriveLatestDecision(reviews, pullRequest, combinedStatus);
+    const latestDecision = deriveLatestDecision(reviews, pullRequest, combinedStatus, resolveReviewPolicy(source, this.repos));
     const feedbackItems = unifyFeedback({ reviews, reviewComments, issueComments });
     const availableActions = actionsForDecision(latestDecision.outcome);
 
@@ -157,7 +161,8 @@ function validateTaskSource(source) {
   }
 }
 
-function deriveLatestDecision(reviews, pullRequest, combinedStatus) {
+function deriveLatestDecision(reviews, pullRequest, combinedStatus, codeReviewPolicy = "github_rules") {
+  const reviewPolicy = normalizeCodeReviewPolicy(codeReviewPolicy);
   const latestByReviewer = new Map();
   const reviewTimeline = reviews
     .filter((review) => review.state === "APPROVED" || review.state === "CHANGES_REQUESTED" || review.state === "DISMISSED")
@@ -185,6 +190,15 @@ function deriveLatestDecision(reviews, pullRequest, combinedStatus) {
     const reviewHeadSha = typeof latest.commit_id === "string" && latest.commit_id.length > 0 ? latest.commit_id : null;
     const currentHeadSha = reviewDecisionHeadSha(pullRequest);
     if (reviewHeadSha && currentHeadSha && reviewHeadSha !== currentHeadSha) {
+      if (reviewPolicy === "never_require") {
+        return {
+          outcome: "not_required",
+          reviewer: { id: "unknown", role: "unknown" },
+          createdAt: reviewDecisionTimestamp(pullRequest),
+          headSha: currentHeadSha,
+          summary: "No review decision required."
+        };
+      }
       return {
         outcome: "review_required",
         reviewer: {
@@ -209,7 +223,7 @@ function deriveLatestDecision(reviews, pullRequest, combinedStatus) {
   }
 
   if (approvedReviews.length === 0) {
-    if (requiresApprovalBeforeMerge(pullRequest, combinedStatus)) {
+    if (requiresApprovalBeforeMerge(pullRequest, combinedStatus, reviewPolicy)) {
       return {
         outcome: "review_required",
         reviewer: { id: "unknown", role: "unknown" },
@@ -255,10 +269,28 @@ function summarizeDecision(state) {
   return state === "APPROVED" ? "Changes approved." : "Changes requested.";
 }
 
-function requiresApprovalBeforeMerge(pullRequest, combinedStatus) {
+function requiresApprovalBeforeMerge(pullRequest, combinedStatus, codeReviewPolicy = "github_rules") {
+  const reviewPolicy = normalizeCodeReviewPolicy(codeReviewPolicy);
+  if (reviewPolicy === "always_require") {
+    return true;
+  }
+  if (reviewPolicy === "never_require") {
+    return false;
+  }
   const requestedReviewers = Array.isArray(pullRequest?.requested_reviewers) ? pullRequest.requested_reviewers.length : 0;
   const requestedTeams = Array.isArray(pullRequest?.requested_teams) ? pullRequest.requested_teams.length : 0;
   return requestedReviewers > 0 || requestedTeams > 0;
+}
+
+function resolveReviewPolicy(source, repos) {
+  if (source?.codeReviewPolicy) {
+    return normalizeCodeReviewPolicy(source.codeReviewPolicy);
+  }
+  const repoSlug = typeof source?.owner === "string" && typeof source?.repo === "string"
+    ? `${source.owner}/${source.repo}`
+    : null;
+  const repo = repoSlug ? repos?.find((candidate) => candidate.slug === repoSlug) : null;
+  return normalizeCodeReviewPolicy(repo?.codeReviewPolicy);
 }
 
 function unifyFeedback({ reviews, reviewComments, issueComments }) {

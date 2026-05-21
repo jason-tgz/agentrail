@@ -1,5 +1,6 @@
 import { TaskLifecycleError } from "./task-lifecycle-errors.ts";
 import { normalizeTaskSource, type TaskSource } from "./task-source.ts";
+import { parseCodeReviewPolicy } from "./code-review-policy.ts";
 
 export interface TaskSourceRepairRequest {
   sourceRef: string;
@@ -16,6 +17,7 @@ export const TASK_SOURCE_STRING_FIELDS = [
   "headSha",
   "projectSlug",
   "ciProvider",
+  "codeReviewPolicy",
   "circleciTriggerMode",
   "circleciPipelineDefinitionId",
   "prUrl",
@@ -111,49 +113,57 @@ export function validateTaskSourceRepairRequest(payload: unknown): TaskSourceRep
   if (Object.keys(payload.source).length === 0) {
     validationError("Task source repair payload requires at least one `source` field.");
   }
+  const source = { ...payload.source };
 
-  for (const key of Object.keys(payload.source)) {
+  for (const key of Object.keys(source)) {
     if (!TASK_SOURCE_FIELD_SET.has(key)) {
       validationError(`Task source repair payload field \`${key}\` is not supported.`);
     }
   }
 
   for (const field of TASK_SOURCE_STRING_FIELDS) {
-    if (!(field in payload.source)) continue;
-    const value = payload.source[field];
+    if (!(field in source)) continue;
+    const value = source[field];
     if (value !== null && !isNonEmptyString(value)) {
       validationError(`Task source repair field \`${field}\` must be a non-empty string or null.`);
     }
   }
+  if ("codeReviewPolicy" in source && source.codeReviewPolicy !== null) {
+    const codeReviewPolicy = parseCodeReviewPolicy(source.codeReviewPolicy);
+    if (!codeReviewPolicy) {
+      validationError("Task source repair field `codeReviewPolicy` must be one of: github_rules, always_require, never_require.");
+    }
+    source.codeReviewPolicy = codeReviewPolicy;
+  }
 
   for (const field of TASK_SOURCE_NUMBER_FIELDS) {
-    if (!(field in payload.source)) continue;
-    const value = payload.source[field];
+    if (!(field in source)) continue;
+    const value = source[field];
     if (value !== null && (!Number.isInteger(value) || Number(value) <= 0)) {
       validationError(`Task source repair field \`${field}\` must be a positive integer or null.`);
     }
   }
 
   for (const field of TASK_SOURCE_ARRAY_FIELDS) {
-    if (!(field in payload.source)) continue;
-    const value = payload.source[field];
+    if (!(field in source)) continue;
+    const value = source[field];
     if (value !== null && (!Array.isArray(value) || value.some((item) => !isNonEmptyString(item)))) {
       validationError(`Task source repair field \`${field}\` must be an array of non-empty strings or null.`);
     }
   }
 
-  if ("provider" in payload.source) {
-    assertSourceShape(payload.source);
+  if ("provider" in source) {
+    assertSourceShape(source);
   }
 
-  if (("owner" in payload.source) !== ("repo" in payload.source)) {
+  if (("owner" in source) !== ("repo" in source)) {
     validationError("Task source repair must provide both `owner` and `repo` together.");
   }
 
   return {
     sourceRef: payload.sourceRef.trim(),
     changeReason: payload.changeReason.trim(),
-    source: payload.source,
+    source,
   };
 }
 

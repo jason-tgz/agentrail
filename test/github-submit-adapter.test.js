@@ -173,7 +173,7 @@ test("uses the connected GitHub repo for Linear-backed tasks that submit pull re
 
   const adapter = new GitHubSubmitAdapter({
     githubToken: "ghs_test",
-    repos: [{ slug: "oxnw/agentrail-e2e-sandbox", defaultBranch: "main" }],
+    repos: [{ slug: "oxnw/agentrail-e2e-sandbox", defaultBranch: "main", codeReviewPolicy: "always_require" }],
     getTask: (requestedTaskId) => {
       assert.equal(requestedTaskId, taskId);
       return {
@@ -209,6 +209,7 @@ test("uses the connected GitHub repo for Linear-backed tasks that submit pull re
   assert.equal(result.data.owner, "oxnw");
   assert.equal(result.data.repo, "agentrail-e2e-sandbox");
   assert.equal(result.data.ciProvider, "github_actions");
+  assert.equal(result.data.codeReviewPolicy, "always_require");
   assert.ok(fetchCalls.some((call) => call.url.includes("/repos/oxnw/agentrail-e2e-sandbox/pulls")));
 });
 
@@ -246,6 +247,7 @@ test("preserves CircleCI metadata when submitting a GitHub-backed PR", async () 
   const result = await adapter.submitTask(taskId, { summary: "Keep CircleCI wiring" }, "idem-circleci-submit");
 
   assert.equal(result.data.ciProvider, "circleci");
+  assert.equal(result.data.codeReviewPolicy, "github_rules");
   assert.equal(result.data.headSha, "circleci-sha-1");
 });
 

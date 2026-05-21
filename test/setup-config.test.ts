@@ -53,7 +53,21 @@ test("createSetupConfig derives server defaults from repo detection", () => {
   assert.equal(config.runnerPolicy.publish.mode, "agentrail_owned");
   assert.deepEqual(config.repos.map((repo) => repo.slug), ["oxnw/agentrail"]);
   assert.equal(config.repos[0].defaultBranch, "main");
+  assert.equal(config.repos[0].codeReviewPolicy, "github_rules");
   assert.equal(config.exports.markdown.enabled, false);
+});
+
+test("createSetupConfig supports explicit code review policy", () => {
+  const config = createSetupConfig({
+    cwd: detectedRepo.repoPath,
+    detectedRepo,
+    interactionMode: "interactive",
+    acceptedDefaults: false,
+    codeReviewPolicy: "always_require",
+  });
+
+  assert.equal(config.repos[0].codeReviewPolicy, "always_require");
+  assert.match(buildInitCommand(config), /--code-review-policy always-require/);
 });
 
 test("createSetupConfig preserves explicit runner policy preset", () => {
@@ -173,6 +187,7 @@ test("normalizeSetupConfigLike fills agent run store path for older file configs
       path: "/tmp/agentrail",
       slug: "oxnw/agentrail",
       defaultBranch: "main",
+      codeReviewPolicy: "always_require",
     }],
   });
 
@@ -182,6 +197,7 @@ test("normalizeSetupConfigLike fills agent run store path for older file configs
   assert.equal(config.persistence.providerCursorStorePath, "stores/provider-cursors.json");
   assert.equal(config.persistence.eventSubscriptionStorePath, "stores/event-subscriptions.json");
   assert.equal(config.persistence.eventDeliveryStorePath, "stores/event-deliveries.json");
+  assert.equal(config.repos?.[0]?.codeReviewPolicy, "always_require");
 });
 
 test("normalizeSetupConfigLike preserves explicit agent run store paths", () => {

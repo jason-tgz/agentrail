@@ -88,6 +88,10 @@ such as `GITHUB_TOKEN`, `CIRCLECI_TOKEN`, `LINEAR_API_KEY`, and webhook secrets.
 setup fixes, and reporting any remaining account or repo settings AgentRail
 cannot change for you. `provider test <provider>` uses the same readiness check
 as `provider doctor <provider>`; it is not just a token check.
+GitHub setup also asks whether AgentRail should wait for code review before
+shipping PRs. The default follows GitHub's own review signals, but you can
+choose to always require an approval for AgentRail-created PRs or to skip
+approval waits once CI is green.
 CircleCI setup verifies project access, creates `.circleci/config.yml` when a
 starter config is safe, and configures how AgentRail will obtain pipelines for
 AgentRail branches. If automatic CircleCI branch builds are not available,

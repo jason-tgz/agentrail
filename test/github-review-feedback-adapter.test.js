@@ -154,6 +154,90 @@ test("getTaskReviewFeedback treats zero reviews as not required instead of polla
   assert.deepEqual(result.data.availableActions, ["view_ci_status"]);
 });
 
+test("getTaskReviewFeedback honors always-require review policy without requested reviewers", async () => {
+  const adapter = new GitHubReviewFeedbackAdapter({
+    repos: [{ slug: "acme/web", defaultBranch: "main", codeReviewPolicy: "always_require" }],
+    getTask: () => makeTask({ owner: "acme", repo: "web", pullNumber: 42 }),
+    fetch: mockFetch({
+      "pulls/42": jsonResponse({
+        number: 42,
+        mergeable_state: "clean",
+        updated_at: "2026-05-01T12:00:00Z",
+        head: { sha: "review-head" },
+        requested_reviewers: [],
+        requested_teams: [],
+      }),
+      "pulls/42/reviews": jsonResponse([]),
+      "pulls/42/comments": jsonResponse([]),
+      "issues/42/comments": jsonResponse([])
+    })
+  });
+
+  const result = await adapter.getTaskReviewFeedback("tsk_abc");
+
+  assert.equal(result.data.latestDecision.outcome, "review_required");
+  assert.equal(result.data.latestDecision.headSha, "review-head");
+  assert.deepEqual(result.data.availableActions, ["view_ci_status", "view_review_feedback"]);
+});
+
+test("getTaskReviewFeedback honors never-require review policy with requested reviewers", async () => {
+  const adapter = new GitHubReviewFeedbackAdapter({
+    repos: [{ slug: "acme/web", defaultBranch: "main", codeReviewPolicy: "never_require" }],
+    getTask: () => makeTask({ owner: "acme", repo: "web", pullNumber: 42 }),
+    fetch: mockFetch({
+      "pulls/42": jsonResponse({
+        number: 42,
+        mergeable_state: "clean",
+        updated_at: "2026-05-01T12:00:00Z",
+        head: { sha: "review-head" },
+        requested_reviewers: [{ login: "alice" }],
+        requested_teams: [],
+      }),
+      "pulls/42/reviews": jsonResponse([]),
+      "pulls/42/comments": jsonResponse([]),
+      "issues/42/comments": jsonResponse([])
+    })
+  });
+
+  const result = await adapter.getTaskReviewFeedback("tsk_abc");
+
+  assert.equal(result.data.latestDecision.outcome, "not_required");
+  assert.deepEqual(result.data.availableActions, ["view_ci_status"]);
+});
+
+test("getTaskReviewFeedback does not let never-require ship current requested changes", async () => {
+  const adapter = new GitHubReviewFeedbackAdapter({
+    repos: [{ slug: "acme/web", defaultBranch: "main", codeReviewPolicy: "never_require" }],
+    getTask: () => makeTask({ owner: "acme", repo: "web", pullNumber: 42 }),
+    fetch: mockFetch({
+      "pulls/42": jsonResponse({
+        number: 42,
+        mergeable_state: "clean",
+        updated_at: "2026-05-01T12:00:00Z",
+        head: { sha: "review-head" },
+        requested_reviewers: [],
+        requested_teams: [],
+      }),
+      "pulls/42/reviews": jsonResponse([{
+        id: 1,
+        state: "CHANGES_REQUESTED",
+        user: { login: "alice" },
+        author_association: "MEMBER",
+        body: "Fix this before merge.",
+        submitted_at: "2026-05-01T12:00:00Z",
+        commit_id: "review-head",
+      }]),
+      "pulls/42/comments": jsonResponse([]),
+      "issues/42/comments": jsonResponse([])
+    })
+  });
+
+  const result = await adapter.getTaskReviewFeedback("tsk_abc");
+
+  assert.equal(result.data.latestDecision.outcome, "changes_requested");
+  assert.deepEqual(result.data.availableActions, ["fix"]);
+});
+
 test("getTaskReviewFeedback does not infer review_required from generic blocked mergeability", async () => {
   const adapter = new GitHubReviewFeedbackAdapter({
     getTask: () => makeTask({ owner: "acme", repo: "web", pullNumber: 45, headSha: "commit-blocked" }),

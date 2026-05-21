@@ -1,6 +1,7 @@
 /** GitHub issue intake adapter: maps a GitHub issue to the AgentRail task store. */
 import crypto from "node:crypto";
 
+import { normalizeCodeReviewPolicy, type CodeReviewPolicy } from "./code-review-policy.ts";
 import type { RoutingControlPlane } from "./intake-routing-control-plane.ts";
 import { TaskLifecycleError } from "./task-lifecycle-errors.ts";
 import type { AgentTaskQueue } from "./agent-task-queue.ts";
@@ -41,6 +42,7 @@ export interface GitHubIssueIntakeAdapterConfig {
 interface GitHubIssueIntakeRepoConfig {
   slug: string;
   defaultBranch: string;
+  codeReviewPolicy?: CodeReviewPolicy;
   circleciProjectSlug?: string;
   circleciTriggerMode?: "auto" | "api";
   circleciPipelineDefinitionId?: string;
@@ -202,6 +204,7 @@ export class GitHubIssueIntakeAdapter {
           owner: repository.owner,
           repo: repository.repo,
           issueNumber: payload.issueNumber,
+          codeReviewPolicy: normalizeCodeReviewPolicy(repoConfig?.codeReviewPolicy),
           ...this.buildCiSourceMetadata(repoConfig),
           labels,
           assignees: payload.assignees?.map((assignee) => assignee.login) ?? existing.source?.assignees ?? [],
@@ -292,6 +295,7 @@ export class GitHubIssueIntakeAdapter {
             owner: repository.owner,
             repo: repository.repo,
             issueNumber: payload.issueNumber,
+            codeReviewPolicy: normalizeCodeReviewPolicy(repoConfig?.codeReviewPolicy),
             ...this.buildCiSourceMetadata(repoConfig),
             labels: payload.labels ?? [],
             assignees: payload.assignees?.map((assignee) => assignee.login) ?? [],
@@ -322,6 +326,7 @@ export class GitHubIssueIntakeAdapter {
         owner: repository.owner,
         repo: repository.repo,
         issueNumber: payload.issueNumber,
+        codeReviewPolicy: normalizeCodeReviewPolicy(repoConfig?.codeReviewPolicy),
         ...this.buildCiSourceMetadata(repoConfig),
         labels: payload.labels ?? [],
         assignees: payload.assignees?.map((assignee) => assignee.login) ?? [],
@@ -428,6 +433,7 @@ export class GitHubIssueIntakeAdapter {
           owner: repository.owner,
           name: repository.repo,
           defaultBranch: repo?.defaultBranch ?? "main",
+          codeReviewPolicy: normalizeCodeReviewPolicy(repo?.codeReviewPolicy),
         },
         title: payload.issueTitle ?? `Issue #${payload.issueNumber}`,
         bodyDigest: sha256(payload.body ?? ""),

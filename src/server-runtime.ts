@@ -175,6 +175,7 @@ export function buildRuntime({
     ? new GitHubReviewFeedbackAdapter({
         githubToken: githubToken!,
         getTask: (taskId: string) => agentQueue.getRawTask(taskId),
+        repos,
       })
     : null;
   const deliveryController = enableBackgroundDelivery

@@ -1,6 +1,7 @@
 import { TaskLifecycleError } from "./task-lifecycle-errors.ts";
 import { resolveTaskSource } from "./task-source-resolution.ts";
 import type { TaskRecord } from "./task-store.ts";
+import { normalizeCodeReviewPolicy } from "./code-review-policy.ts";
 
 const DEFAULT_GITHUB_API_BASE_URL = "https://api.github.com";
 const IDEMPOTENCY_TAG = "<!-- agentrail-idempotency-key:";
@@ -12,7 +13,7 @@ export class GitHubSubmitAdapter {
   declare delegate: any;
   declare idempotencyRecords: Map<string, any>;
   declare getTask: ((taskId: string) => TaskRecord | null) | null;
-  declare repos: Array<{ slug: string; defaultBranch?: string | null }> | null;
+  declare repos: Array<{ slug: string; defaultBranch?: string | null; codeReviewPolicy?: string | null }> | null;
   constructor({
     getTask = null,
     githubToken = process.env.GITHUB_TOKEN,
@@ -399,6 +400,7 @@ export class GitHubSubmitAdapter {
       owner,
       repo,
       baseBranch: source.baseBranch ?? primaryRepo.defaultBranch ?? "main",
+      codeReviewPolicy: normalizeCodeReviewPolicy(source.codeReviewPolicy ?? primaryRepo.codeReviewPolicy),
     };
   }
 }
@@ -450,6 +452,7 @@ function buildExistingResponse(taskId, pr, idempotencyKey, source) {
       owner: source.owner ?? null,
       repo: source.repo ?? null,
       ciProvider: inferSubmitCiProvider(source),
+      codeReviewPolicy: normalizeCodeReviewPolicy(source.codeReviewPolicy),
       head: pr.head?.ref ?? null,
       base: pr.base?.ref ?? null,
       headSha: pr.head?.sha ?? null,
@@ -473,6 +476,7 @@ function buildCreatedResponse(taskId, pr, idempotencyKey, source) {
       owner: source.owner ?? null,
       repo: source.repo ?? null,
       ciProvider: inferSubmitCiProvider(source),
+      codeReviewPolicy: normalizeCodeReviewPolicy(source.codeReviewPolicy),
       head: pr.head?.ref ?? null,
       base: pr.base?.ref ?? null,
       headSha: pr.head?.sha ?? null,

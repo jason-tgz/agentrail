@@ -11,6 +11,7 @@ import {
   type SetupConfig,
   type SetupMode,
 } from "./setup-config.ts";
+import { describeCodeReviewPolicy, normalizeCodeReviewPolicy, type CodeReviewPolicy } from "../code-review-policy.ts";
 import { resolveAgentRailHome } from "./agentrail-home.ts";
 import { PromptCancelledError, type PromptSession } from "./prompt.ts";
 import { normalizeRunnerExecutionPolicy, type RunnerPolicyPreset } from "../runner-execution-policy.ts";
@@ -34,6 +35,7 @@ export interface InitFlags {
   repo?: string;
   repoAllowlist?: string[];
   defaultBranch?: string;
+  codeReviewPolicy?: CodeReviewPolicy;
   markdownExport?: boolean;
   runnerPolicyPreset?: RunnerPolicyPreset;
 }
@@ -114,6 +116,7 @@ export async function runSetupWizard({
   const routingFallbackBehavior = flags.routingFallbackBehavior ?? (routingMode === "ai_assist"
     ? await promptNoSuitableAgentPolicy(prompt)
     : "require_suitable_agent");
+  const codeReviewPolicy = flags.codeReviewPolicy ?? await promptCodeReviewPolicy(prompt);
   const runnerPolicyPreset = flags.runnerPolicyPreset ?? await promptRunnerPolicyPreset(prompt);
   const markdownExport = flags.markdownExport ?? await prompt.confirm({
     message: "Enable Markdown/Obsidian export?",
@@ -136,6 +139,7 @@ export async function runSetupWizard({
     routingClassifierModel,
     routingConfidenceThreshold,
     routingFallbackBehavior,
+    codeReviewPolicy,
     runnerPolicy: normalizeRunnerExecutionPolicy({ preset: runnerPolicyPreset }),
     repoPath,
     repoAllowlist,
@@ -162,6 +166,7 @@ export async function runSetupWizard({
             `- No suitable agent policy: ${describeRoutingFallbackBehavior(routingFallbackBehavior)}`,
           ]
         : []),
+      `- Code review before ship: ${describeCodeReviewPolicy(codeReviewPolicy)}`,
       `- Local agent access: ${describeRunnerPolicyPreset(runnerPolicyPreset)}`,
       `- Markdown export: ${markdownExport ? "enabled" : "disabled"}`,
       "",
@@ -265,6 +270,31 @@ async function promptClassifierRunner(prompt: PromptSession): Promise<string> {
       { value: "custom", label: "Custom", hint: "Reserved for a configured local AI routing command." },
     ],
   });
+}
+
+async function promptCodeReviewPolicy(prompt: PromptSession): Promise<CodeReviewPolicy> {
+  const selected = await prompt.select({
+    message: "Should AgentRail wait for code review before shipping PRs?",
+    defaultValue: "github_rules",
+    choices: [
+      {
+        value: "github_rules",
+        label: "Follow GitHub rules",
+        hint: "Wait when branch protection or requested reviewers require approval.",
+      },
+      {
+        value: "always_require",
+        label: "Always require approval",
+        hint: "Every AgentRail PR needs an approval before ship.",
+      },
+      {
+        value: "never_require",
+        label: "Do not require approval",
+        hint: "Ship without waiting for PR approval once CI is green.",
+      },
+    ],
+  });
+  return normalizeCodeReviewPolicy(selected);
 }
 
 async function promptNoSuitableAgentPolicy(prompt: PromptSession): Promise<RoutingFallbackBehavior> {
@@ -379,6 +409,7 @@ export function acceptedDefaultsFromFlags(flags: InitFlags): boolean {
     || !flags.repo
     || !flags.repoAllowlist?.length
     || !flags.defaultBranch
+    || !flags.codeReviewPolicy
     || flags.markdownExport === undefined;
 }
 
@@ -415,6 +446,7 @@ export function createSetupConfigFromFlags({
     routingClassifierModel: flags.routingClassifierModel,
     routingConfidenceThreshold: flags.routingConfidenceThreshold,
     routingFallbackBehavior: flags.routingFallbackBehavior,
+    codeReviewPolicy: flags.codeReviewPolicy,
     runnerPolicy: flags.runnerPolicyPreset
       ? normalizeRunnerExecutionPolicy({ preset: flags.runnerPolicyPreset })
       : undefined,

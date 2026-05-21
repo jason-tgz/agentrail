@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.6 - 2026-05-21
+
+### Added
+
+- Added configurable GitHub review policy for AgentRail PRs: follow GitHub rules, always require approval, or skip approval waits once CI is green.
+- Added setup and provider-connect prompts plus `--code-review-policy` for non-interactive configuration.
+- Exposed review policy metadata through submit responses and updated OpenAPI, TypeScript SDK, and Python SDK models.
+
+### Fixed
+
+- Preserved review policy through GitHub issue intake, Linear-backed GitHub submit fallback, PR submission, CI projection, and review feedback.
+- Kept `always_require` tasks from exposing `ship` until review approval is present.
+- Validated repaired task-source `codeReviewPolicy` values before persistence.
+
 ## 0.1.5 - 2026-05-20
 
 ### Changed

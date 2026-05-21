@@ -1,5 +1,6 @@
 import path from "node:path";
 
+import { codeReviewPolicyFlagValue, normalizeCodeReviewPolicy, type CodeReviewPolicy } from "../code-review-policy.ts";
 import { DEFAULT_ROUTING_CLASSIFIER_TIMEOUT_MS } from "../routing-classifier-config.ts";
 import { normalizeRunnerExecutionPolicy, type RunnerExecutionPolicy, type RunnerExecutionPolicyLike } from "../runner-execution-policy.ts";
 import type { ConnectedRepo } from "./agentrail-home.ts";
@@ -133,6 +134,7 @@ export interface CreateSetupConfigOptions {
   routingClassifierModel?: string | null;
   routingConfidenceThreshold?: number;
   routingFallbackBehavior?: RoutingFallbackBehavior;
+  codeReviewPolicy?: CodeReviewPolicy;
   runnerPolicy?: RunnerExecutionPolicyLike;
 }
 
@@ -164,6 +166,7 @@ export function createSetupConfig({
   routingClassifierModel = null,
   routingConfidenceThreshold = 0.8,
   routingFallbackBehavior = "require_suitable_agent",
+  codeReviewPolicy,
   runnerPolicy,
 }: CreateSetupConfigOptions): SetupConfig {
   const repoRoot = path.resolve(cwd, repoPath ?? detectedRepo.repoPath ?? cwd);
@@ -246,6 +249,7 @@ export function createSetupConfig({
       path: repoRoot,
       slug: allowlist[0] ?? detectedRepo.remoteSlug ?? repoRoot,
       defaultBranch: branch,
+      codeReviewPolicy: normalizeCodeReviewPolicy(codeReviewPolicy),
     }],
   };
 }
@@ -286,6 +290,10 @@ export function buildInitCommand(config: SetupConfig): string {
     `--repo-allowlist ${config.repos.map((repo) => quoteShell(repo.slug)).join(",")}`,
     `--default-branch ${quoteShell(config.repos[0]?.defaultBranch ?? "main")}`,
   ];
+  const codeReviewPolicy = normalizeCodeReviewPolicy(config.repos[0]?.codeReviewPolicy);
+  if (codeReviewPolicy !== "github_rules") {
+    parts.push(`--code-review-policy ${codeReviewPolicyFlagValue(codeReviewPolicy)}`);
+  }
 
   if (config.providers.github.mode !== "real") {
     parts.push(`--provider-mode ${config.providers.github.mode}`);

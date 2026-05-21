@@ -20,6 +20,7 @@ import { buildInitCommand, createSetupConfig, normalizeRoutingFallbackBehavior, 
 import { writeSetupFiles, type WriteSetupFilesResult } from "./setup-files.ts";
 import { runTaskResolveBlocker } from "./task-blocker.ts";
 import { runTaskSourceRepair } from "./task-source-repair.ts";
+import { normalizeCodeReviewPolicy } from "../code-review-policy.ts";
 import {
   acceptedDefaultsFromFlags,
   createSetupConfigFromFlags,
@@ -653,6 +654,16 @@ function parseInitArgs(argv: string[]): InitFlags {
       case "--default-branch":
         flags.defaultBranch = nextValue(argv, ++index, arg);
         break;
+      case "--code-review-policy":
+        {
+          const rawValue = nextValue(argv, ++index, arg);
+          const normalized = rawValue.replace(/-/gu, "_");
+          if (!["github_rules", "always_require", "never_require"].includes(normalized)) {
+            throw new CliUsageError(`${arg} must be one of: github-rules, always-require, never-require.`);
+          }
+          flags.codeReviewPolicy = normalizeCodeReviewPolicy(normalized);
+        }
+        break;
       default:
         throw new CliUsageError(`Unknown flag "${arg}".`);
     }
@@ -713,6 +724,7 @@ function writeUsage(output: Writer) {
     "  --print-only",
     "  --yes",
     "  --markdown-export",
+    "  --code-review-policy <github-rules|always-require|never-require>",
     "  --runner-policy <strict|balanced|advisory|external-sandbox>",
     "  --event-types <csv>",
     "  --subscription-id <evsub_...>",

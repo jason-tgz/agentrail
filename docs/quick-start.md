@@ -140,6 +140,10 @@ fixes when it can, and prints exact next steps for anything only the provider
 account or repo owner can change. `provider test <provider>` runs the same
 readiness check as `provider doctor <provider>`, so a passing test means the
 provider is ready for AgentRail's lifecycle, not merely that a token exists.
+GitHub setup also asks whether AgentRail should wait for PR review before
+shipping: follow GitHub rules, always require approval for AgentRail PRs, or do
+not require approval once CI is green. Explicit requested changes still block
+ship until the agent fixes them.
 
 CircleCI setup verifies project access, checks the repo config file, and
 configures how AgentRail will obtain pipelines for AgentRail branches. If

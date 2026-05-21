@@ -2588,6 +2588,19 @@ components:
             status:
               type: string
               enum: [in_review]
+            owner:
+              type: [string, 'null']
+              description: GitHub owner used for the created or reused PR.
+            repo:
+              type: [string, 'null']
+              description: GitHub repository name used for the created or reused PR.
+            ciProvider:
+              type: [string, 'null']
+              description: CI provider AgentRail will use for the submitted PR.
+            codeReviewPolicy:
+              type: string
+              enum: [github_rules, always_require, never_require]
+              description: Repository review policy AgentRail will enforce before exposing ship.
             prUrl:
               type: string
               format: uri

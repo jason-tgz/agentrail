@@ -962,6 +962,76 @@ test("projectCiState allows shipping after fresh passing CI on a fix submission"
   assert.equal(eventStore.events.length, 0);
 });
 
+test("projectCiState keeps always-review tasks waiting for approval after passing CI", async () => {
+  const eventStore = new TaskEventStore({ now });
+  const queue = new AgentTaskQueue({ now, eventStore });
+  const task = queue.createTask({
+    identifier: "CI-REVIEW-POLICY-1",
+    title: "Review policy blocks ship",
+    description: "Exercise repo review policy while CI passes.",
+    status: "in_review",
+    assignee: { id: "agt_runner", name: "Runner" },
+    assigneeAgentId: "agt_runner",
+    availableActions: ["view_ci_status", "view_review_feedback"],
+    reviewOutcome: null,
+    ciStatus: null,
+    source: {
+      provider: "github",
+      owner: "oxnw",
+      repo: "agentrail",
+      pullNumber: 42,
+      codeReviewPolicy: "always_require",
+    },
+  });
+
+  const freshCi = await queue.projectCiState(task.id, {
+    provider: "github_actions",
+    overallStatus: "passed",
+    summary: { total: 1, passed: 1 },
+    headline: "CI passed.",
+    updatedAt: "2026-05-12T09:15:00.000Z",
+  });
+
+  assert.equal(freshCi?.task.ciStatus, "passed");
+  assert.equal(freshCi?.task.reviewOutcome, null);
+  assert.deepEqual(freshCi?.task.availableActions, ["view_ci_status", "view_review_feedback"]);
+  assert.equal(eventStore.events.length, 0);
+});
+
+test("projectReviewState maps not-required to review-required for always-review tasks", async () => {
+  const eventStore = new TaskEventStore({ now });
+  const queue = new AgentTaskQueue({ now, eventStore });
+  const task = queue.createTask({
+    identifier: "REVIEW-POLICY-1",
+    title: "Review policy projects not required",
+    description: "Exercise repo review policy while review feedback says no GitHub rule applies.",
+    status: "in_review",
+    assignee: { id: "agt_runner", name: "Runner" },
+    assigneeAgentId: "agt_runner",
+    availableActions: ["view_ci_status", "view_review_feedback"],
+    reviewOutcome: null,
+    ciStatus: "passed",
+    source: {
+      provider: "github",
+      owner: "oxnw",
+      repo: "agentrail",
+      pullNumber: 42,
+      codeReviewPolicy: "always_require",
+    },
+  });
+
+  const review = await queue.projectReviewState(task.id, {
+    outcome: "not_required",
+    summary: "No GitHub review rule applies.",
+    updatedAt: "2026-05-12T09:15:00.000Z",
+    headSha: null,
+    decisionScope: "pull_request",
+  });
+
+  assert.equal(review?.task.reviewOutcome, "review_required");
+  assert.deepEqual(review?.task.availableActions, ["view_ci_status", "view_review_feedback"]);
+});
+
 test("projectReviewState relaunches agents only for requested review changes", async () => {
   const eventStore = new TaskEventStore({ now });
   const queue = new AgentTaskQueue({ now, eventStore });

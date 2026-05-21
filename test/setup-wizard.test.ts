@@ -34,6 +34,7 @@ test("runCli starts the guided setup wizard in TTY mode by default", async () =>
     { kind: "input", value: "develop" },
     { kind: "input", value: "http://127.0.0.1:4100" },
     { kind: "select", value: "rules_only" },
+    { kind: "select", value: "github_rules" },
     { kind: "select", value: "strict" },
     { kind: "confirm", value: false },
     { kind: "confirm", value: true },
@@ -70,13 +71,14 @@ test("runCli starts the guided setup wizard in TTY mode by default", async () =>
   await rm(agentrailHome, { recursive: true, force: true });
 
   assert.equal(exitCode, 0);
-  assert.deepEqual(prompt.calls, ["input", "input", "input", "input", "select", "select", "confirm", "confirm", "confirm", "confirm"]);
+  assert.deepEqual(prompt.calls, ["input", "input", "input", "input", "select", "select", "select", "confirm", "confirm", "confirm", "confirm"]);
   assert.equal(prompt.notes[0]?.title, "Review setup plan");
   assert.match(prompt.notes[0]?.body ?? "", /AgentRail is ready to create its local home and connect your first repo\./);
   assert.match(prompt.notes[0]?.body ?? "", /Setup choices:/);
   assert.match(prompt.notes[0]?.body ?? "", /GitHub repo: https:\/\/github\.com\/custom\/agentrail/);
   assert.match(prompt.notes[0]?.body ?? "", /Provider mode: real/);
   assert.match(prompt.notes[0]?.body ?? "", /Routing mode: Rules only/);
+  assert.match(prompt.notes[0]?.body ?? "", /Code review before ship: Follow GitHub repository rules/);
   assert.match(prompt.notes[0]?.body ?? "", /Local agent access: Strict/);
   assert.match(prompt.notes[0]?.body ?? "", /Local API base URL: http:\/\/127\.0\.0\.1:4100/);
   assert.equal(prompt.messages[0], `AgentRail home: ${agentrailHome}`);
@@ -124,6 +126,7 @@ test("runCli asks how AI routing should handle tasks without a suitable agent", 
     { kind: "select", value: "codex" },
     { kind: "input", value: "" },
     { kind: "select", value: "require_suitable_agent" },
+    { kind: "select", value: "github_rules" },
     { kind: "select", value: "strict" },
     { kind: "confirm", value: false },
     { kind: "confirm", value: true },
@@ -162,7 +165,8 @@ test("runCli asks how AI routing should handle tasks without a suitable agent", 
   assert.equal(exitCode, 0, stderr.toString());
   assert.equal(stderr.toString(), "");
   assert.equal(prompt.interactions[7]?.message, "When AI routing cannot find a suitable agent");
-  assert.equal(prompt.interactions[8]?.message, "Local agent access");
+  assert.equal(prompt.interactions[8]?.message, "Should AgentRail wait for code review before shipping PRs?");
+  assert.equal(prompt.interactions[9]?.message, "Local agent access");
   assert.match(prompt.notes[0]?.body ?? "", /Routing mode: Use AI to route tasks to the right agents/);
   assert.match(prompt.notes[0]?.body ?? "", /No suitable agent policy: Require a suitable agent/);
   assert.match(prompt.notes[0]?.body ?? "", /Leave the task unassigned and show what agent skills or ownership areas are missing/i);
@@ -187,6 +191,7 @@ test("runCli can connect GitHub during init with a hidden token prompt and shows
     { kind: "input", value: localRepo.defaultBranch },
     { kind: "input", value: "http://127.0.0.1:3000" },
     { kind: "select", value: "rules_only" },
+    { kind: "select", value: "github_rules" },
     { kind: "select", value: "strict" },
     { kind: "confirm", value: false },
     { kind: "confirm", value: true },
@@ -195,6 +200,7 @@ test("runCli can connect GitHub during init with a hidden token prompt and shows
     { kind: "select", value: "polling" },
     { kind: "secret", value: "ghp_init_flow_token" },
     { kind: "select", value: "60000" },
+    { kind: "select", value: "github_rules" },
   ]);
   const fetch = createFetchStub([
     {
@@ -278,6 +284,7 @@ test("runCli lets the user cancel instead of writing files at the final confirma
     { kind: "input", value: detectedRepo.defaultBranch },
     { kind: "input", value: "http://127.0.0.1:3000" },
     { kind: "select", value: "rules_only" },
+    { kind: "select", value: "github_rules" },
     { kind: "select", value: "strict" },
     { kind: "confirm", value: false },
     { kind: "confirm", value: false },
@@ -322,6 +329,7 @@ test("runCli re-prompts when the GitHub repo input is not a valid owner/repo or 
     { kind: "input", value: detectedRepo.defaultBranch },
     { kind: "input", value: "http://127.0.0.1:3000" },
     { kind: "select", value: "rules_only" },
+    { kind: "select", value: "github_rules" },
     { kind: "select", value: "strict" },
     { kind: "confirm", value: false },
     { kind: "confirm", value: false },
@@ -370,6 +378,7 @@ test("runCli normalizes .git suffix from GitHub repo input", async () => {
     { kind: "input", value: detectedRepo.defaultBranch },
     { kind: "input", value: "http://127.0.0.1:3000" },
     { kind: "select", value: "rules_only" },
+    { kind: "select", value: "github_rules" },
     { kind: "select", value: "strict" },
     { kind: "confirm", value: false },
     { kind: "confirm", value: true },
@@ -412,6 +421,7 @@ test("runCli print-only mode does not show file-write next steps", async () => {
     { kind: "input", value: detectedRepo.defaultBranch },
     { kind: "input", value: "http://127.0.0.1:3000" },
     { kind: "select", value: "rules_only" },
+    { kind: "select", value: "github_rules" },
     { kind: "select", value: "strict" },
     { kind: "confirm", value: false },
   ]);

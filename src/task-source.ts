@@ -17,6 +17,7 @@ export interface TaskSourceFields {
   headSha?: string;
   projectSlug?: string;
   ciProvider?: string;
+  codeReviewPolicy?: string;
   circleciTriggerMode?: "auto" | "api";
   circleciPipelineDefinitionId?: string;
   reviewers?: string[];
@@ -60,6 +61,7 @@ const LINEAR_FIELDS: ReadonlyArray<keyof TaskSourceFields | "provider"> = [
   "headSha",
   "projectSlug",
   "ciProvider",
+  "codeReviewPolicy",
   "circleciTriggerMode",
   "circleciPipelineDefinitionId",
   "reviewers",
@@ -89,6 +91,7 @@ const REPO_FIELDS: ReadonlyArray<keyof TaskSourceFields | "provider"> = [
   "headSha",
   "projectSlug",
   "ciProvider",
+  "codeReviewPolicy",
   "circleciTriggerMode",
   "circleciPipelineDefinitionId",
   "reviewers",

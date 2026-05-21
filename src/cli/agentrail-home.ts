@@ -4,11 +4,13 @@ import { readFile } from "node:fs/promises";
 
 import { DEFAULT_ROUTING_CLASSIFIER_TIMEOUT_MS } from "../routing-classifier-config.ts";
 import { normalizeRunnerExecutionPolicy, type RunnerExecutionPolicyLike } from "../runner-execution-policy.ts";
+import { normalizeCodeReviewPolicy, type CodeReviewPolicy } from "../code-review-policy.ts";
 
 export interface ConnectedRepo {
   path: string;
   slug: string;
   defaultBranch: string;
+  codeReviewPolicy?: CodeReviewPolicy;
   circleciProjectSlug?: string;
   circleciTriggerMode?: "auto" | "api";
   circleciPipelineDefinitionId?: string;
@@ -180,6 +182,7 @@ export function normalizeSetupConfigLike(config: SetupConfigLike | null): SetupC
           path: repo.path,
           slug: repo.slug,
           defaultBranch: repo.defaultBranch,
+          codeReviewPolicy: normalizeCodeReviewPolicy(repo.codeReviewPolicy),
           ...(typeof repo.circleciProjectSlug === "string" && repo.circleciProjectSlug.trim().length > 0
             ? { circleciProjectSlug: repo.circleciProjectSlug.trim() }
             : {}),
@@ -207,6 +210,7 @@ export function normalizeSetupConfigLike(config: SetupConfigLike | null): SetupC
         path: legacyPath,
         slug: legacySlug,
         defaultBranch: legacyBranch,
+        codeReviewPolicy: normalizeCodeReviewPolicy(undefined),
       }],
     };
   }

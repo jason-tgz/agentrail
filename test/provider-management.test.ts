@@ -196,6 +196,7 @@ test("provider connect github interactively prompts for a masked token", async (
     { kind: "select", value: "polling" },
     { kind: "secret", value: "ghp_interactive_provider_token" },
     { kind: "select", value: "60000" },
+    { kind: "select", value: "github_rules" },
   ]);
 
   const exitCode = await runCli(["provider", "connect", "github"], {
@@ -211,11 +212,12 @@ test("provider connect github interactively prompts for a masked token", async (
   assert.equal(exitCode, 0, stderr.toString());
   assert.equal(stdout.toString(), "");
   assert.equal(stderr.toString(), "");
-  assert.deepEqual(prompt.calls, ["select", "note", "secret", "select", "spinner", "close"]);
+  assert.deepEqual(prompt.calls, ["select", "note", "secret", "select", "select", "spinner", "close"]);
   assert.match(prompt.notes[0]?.body ?? "", /Personal Access Token/);
   assert.deepEqual(prompt.selectMessages, [
     "How do you want to receive GitHub events?",
     "How often should AgentRail poll GitHub for issue and CI updates?",
+    "Should AgentRail wait for code review before shipping GitHub PRs?",
   ]);
   assert.equal(prompt.secretMessages[0], "Paste your GitHub Personal Access Token (GITHUB_TOKEN)");
   assert.deepEqual(prompt.spinnerEvents, [
@@ -231,6 +233,7 @@ test("provider connect github interactively prompts for a masked token", async (
   const nextConfig = JSON.parse(await readFile(path.join(homePath, "config.json"), "utf8"));
   assert.equal(nextConfig.providers.github.mode, "real");
   assert.equal(nextConfig.providers.github.tokenEnv, "GITHUB_TOKEN");
+  assert.equal(nextConfig.repos[0].codeReviewPolicy, "github_rules");
 });
 
 test("provider connect circleci interactively asks for pasted token and webhook secret", async (t) => {

@@ -6,6 +6,7 @@ import { getLatestTaskSubmission } from "./task-source-resolution.ts";
 import { mergeTaskSource, validateTaskSourceRepairRequest, type TaskSourceRepairRequest } from "./task-source-repair.ts";
 import { logNarrative } from "./structured-logger.ts";
 import type { RepoTaskSource } from "./task-source.ts";
+import { normalizeCodeReviewPolicy } from "./code-review-policy.ts";
 
 export interface AgentTaskQueueOptions {
   now?: () => Date;
@@ -561,6 +562,7 @@ export class AgentTaskQueue {
       const owner = firstString(responseData.owner, task.source?.owner);
       const repo = firstString(responseData.repo, task.source?.repo);
       const ciProvider = firstString(responseData.ciProvider, task.source?.ciProvider);
+      const codeReviewPolicy = normalizeCodeReviewPolicy(responseData.codeReviewPolicy ?? task.source?.codeReviewPolicy);
       const newSubmission = {
         id: responseData.submissionId,
         summary: typeof payloadObject.summary === "string" ? payloadObject.summary : "",
@@ -584,6 +586,7 @@ export class AgentTaskQueue {
             owner: owner ?? task.source.owner,
             repo: repo ?? task.source.repo,
             ciProvider: ciProvider ?? task.source.ciProvider,
+            codeReviewPolicy,
             submissionId: responseData.submissionId,
             pullNumber: responseData.prNumber ?? task.source.pullNumber,
             prUrl: responseData.prUrl ?? task.source.prUrl,
@@ -1063,10 +1066,11 @@ export class AgentTaskQueue {
     if (!existing) {
       return null;
     }
-    const nextOutcome = normalizeReviewOutcome(observation.outcome);
-    if (!nextOutcome) {
+    const observedOutcome = normalizeReviewOutcome(observation.outcome);
+    if (!observedOutcome) {
       return { task: existing, outcome: "unchanged" };
     }
+    const nextOutcome = effectiveReviewOutcomeForPolicy(existing, observedOutcome);
     if (
       existing.reviewOutcome === "changes_requested"
       && nextOutcome !== "changes_requested"
@@ -1214,10 +1218,27 @@ function availableActionsForCiState(task: TaskRecord, nextStatus: CiOverallStatu
   if (nextStatus === "failed") {
     return ["fix", "view_ci_status", "view_review_feedback"];
   }
+  if (nextStatus === "passed" && isApprovalRequiredByPolicy(task) && task.reviewOutcome !== "approved") {
+    return ["view_ci_status", "view_review_feedback"];
+  }
   if (nextStatus === "passed" && task.reviewOutcome !== "changes_requested" && task.reviewOutcome !== "review_required") {
     return ["ship", "view_ci_status", "view_review_feedback"];
   }
   return task.availableActions;
+}
+
+function isApprovalRequiredByPolicy(task: TaskRecord): boolean {
+  return normalizeCodeReviewPolicy(task.source?.codeReviewPolicy) === "always_require";
+}
+
+function effectiveReviewOutcomeForPolicy(
+  task: TaskRecord,
+  outcome: "approved" | "changes_requested" | "not_required" | "review_required",
+): "approved" | "changes_requested" | "not_required" | "review_required" {
+  if (outcome === "not_required" && isApprovalRequiredByPolicy(task)) {
+    return "review_required";
+  }
+  return outcome;
 }
 
 function isAwaitingUserBlockableTask(task: TaskRecord): boolean {
@@ -1276,6 +1297,9 @@ function normalizeReviewOutcome(outcome: string): "approved" | "changes_requeste
 function availableActionsForReviewState(task: TaskRecord, outcome: "approved" | "changes_requested" | "not_required" | "review_required"): string[] {
   if (task.status !== "in_review") {
     return task.availableActions;
+  }
+  if (outcome === "not_required" && isApprovalRequiredByPolicy(task)) {
+    return availableActionsForReviewState(task, "review_required");
   }
   if (outcome === "changes_requested") {
     return ["fix", "view_ci_status", "view_review_feedback"];

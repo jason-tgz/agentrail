@@ -39,6 +39,38 @@ test("validateTaskSourceRepairRequest allows linked repo fields on Linear task s
   assert.equal(repaired.source.repo, "web");
 });
 
+test("validateTaskSourceRepairRequest normalizes supported code review policy values", () => {
+  const repaired = validateTaskSourceRepairRequest({
+    sourceRef: "operator-test",
+    changeReason: "set review policy",
+    source: {
+      provider: "github",
+      owner: "acme",
+      repo: "web",
+      codeReviewPolicy: "Always-Require",
+    },
+  });
+
+  assert.equal(repaired.source.codeReviewPolicy, "always_require");
+});
+
+test("validateTaskSourceRepairRequest rejects unsupported code review policy values", () => {
+  assert.throws(
+    () =>
+      validateTaskSourceRepairRequest({
+        sourceRef: "operator-test",
+        changeReason: "set bad review policy",
+        source: {
+          provider: "github",
+          owner: "acme",
+          repo: "web",
+          codeReviewPolicy: "merge_if_vibes_are_good",
+        },
+      }),
+    /codeReviewPolicy` must be one of: github_rules, always_require, never_require/,
+  );
+});
+
 test("validateTaskSourceRepairRequest rejects unsupported providers", () => {
   assert.throws(
     () =>

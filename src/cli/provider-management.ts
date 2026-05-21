@@ -21,6 +21,7 @@ import {
   renderReadinessSummary,
   type ProviderReadinessReport,
 } from "./provider-readiness.ts";
+import { describeCodeReviewPolicy, normalizeCodeReviewPolicy, type CodeReviewPolicy } from "../code-review-policy.ts";
 
 interface Writer {
   write(chunk: string | Uint8Array): boolean;
@@ -232,6 +233,10 @@ async function connectGitHub({
     currentMs: config.providers?.github?.pollIntervalMs,
     message: "How often should AgentRail poll GitHub for issue and CI updates?",
   });
+  const codeReviewPolicy = flags.codeReviewPolicy ?? await resolveGitHubCodeReviewPolicy({
+    prompt,
+    currentPolicy: config.repos?.[0]?.codeReviewPolicy,
+  });
 
   const spinner = prompt?.spinner() ?? null;
   try {
@@ -305,6 +310,10 @@ async function connectGitHub({
     webhookSecretEnv: deliveryMode === "webhook" ? webhookSecretEnvName : undefined,
     registeredWebhooks,
   };
+  nextConfig.repos = (nextConfig.repos ?? []).map((repo) => ({
+    ...repo,
+    codeReviewPolicy,
+  }));
   await writeConfig(homePath, nextConfig);
   const readiness = await applyReadinessDuringConnect({
     provider: "github",
@@ -757,6 +766,7 @@ interface ProviderConnectFlags {
   deliveryMode?: ProviderDeliveryMode;
   pollIntervalSeconds?: number;
   projectSlug?: string;
+  codeReviewPolicy?: CodeReviewPolicy;
 }
 
 interface ParsedProviderConnectFlags {
@@ -807,11 +817,56 @@ function parseProviderConnectFlags(argv: string[]): ParsedProviderConnectFlags {
       case "--project-slug":
         flags.projectSlug = nextValue(argv, ++index, arg).trim();
         break;
+      case "--code-review-policy":
+        {
+          const rawValue = nextValue(argv, ++index, arg);
+          const normalized = rawValue.replace(/-/gu, "_");
+          if (!["github_rules", "always_require", "never_require"].includes(normalized)) {
+            throw new Error(`${arg} must be one of: github-rules, always-require, never-require.`);
+          }
+          flags.codeReviewPolicy = normalizeCodeReviewPolicy(normalized);
+        }
+        break;
       default:
         throw new Error(`Unknown flag "${arg}".`);
     }
   }
   return { flags, warnings };
+}
+
+async function resolveGitHubCodeReviewPolicy({
+  prompt,
+  currentPolicy,
+}: {
+  prompt: PromptSession | null;
+  currentPolicy: unknown;
+}): Promise<CodeReviewPolicy> {
+  const normalizedCurrent = normalizeCodeReviewPolicy(currentPolicy);
+  if (!prompt) {
+    return normalizedCurrent;
+  }
+  const selected = await prompt.select({
+    message: "Should AgentRail wait for code review before shipping GitHub PRs?",
+    defaultValue: normalizedCurrent,
+    choices: [
+      {
+        value: "github_rules",
+        label: "Follow GitHub rules",
+        hint: "Wait when branch protection or requested reviewers require approval.",
+      },
+      {
+        value: "always_require",
+        label: "Always require approval",
+        hint: "Every AgentRail PR needs an approval before ship.",
+      },
+      {
+        value: "never_require",
+        label: "Do not require approval",
+        hint: "Ship without waiting for PR approval once CI is green.",
+      },
+    ],
+  });
+  return normalizeCodeReviewPolicy(selected);
 }
 
 interface LinearGraphQLConnectionResponse {
@@ -1026,11 +1081,13 @@ function renderProviderStatus(provider: ProviderName, providers: ProviderConfig,
     const pollIntervalMs = Number.isFinite(providers.github?.pollIntervalMs) ? Number(providers.github?.pollIntervalMs) : null;
     const webhookSecretEnv = providers.github?.webhookSecretEnv;
     const registeredWebhooks = normalizeGitHubWebhookMetadata(providers.github?.registeredWebhooks);
+    const codeReviewPolicies = renderCodeReviewPolicies(repos);
     return [
       "GitHub",
       `  mode: ${mode}`,
       `  delivery mode: ${deliveryMode}`,
       `  token env: ${tokenEnv} (${available})`,
+      ...codeReviewPolicies,
       ...(deliveryMode === "polling" && pollIntervalMs ? [`  poll interval: ${Math.round(pollIntervalMs / 1000)}s`] : []),
       ...(deliveryMode === "webhook"
         ? [
@@ -1079,6 +1136,14 @@ function renderProviderStatus(provider: ProviderName, providers: ProviderConfig,
     ...(deliveryMode === "webhook" ? [webhookSummary] : []),
     "",
   ].join("\n");
+}
+
+function renderCodeReviewPolicies(repos: SetupConfigLike["repos"]): string[] {
+  const configuredRepos = (repos ?? []).filter((repo) => repo.slug);
+  if (configuredRepos.length === 0) {
+    return [];
+  }
+  return configuredRepos.map((repo) => `  ${repo.slug} review policy: ${describeCodeReviewPolicy(normalizeCodeReviewPolicy(repo.codeReviewPolicy))}`);
 }
 
 async function verifyGitHubConnection({

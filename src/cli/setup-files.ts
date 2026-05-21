@@ -3,6 +3,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 
 import type { SetupConfig } from "./setup-config.ts";
 import { agentEnvExamplePathForHome, configPathForHome, currentAgentEnvPathForHome, recipePathForHome, serverEnvPathForHome } from "./agentrail-home.ts";
+import { codeReviewPolicyFlagValue, describeCodeReviewPolicy, normalizeCodeReviewPolicy } from "../code-review-policy.ts";
 
 export interface WriteSetupFilesOptions {
   homePath?: string;
@@ -133,6 +134,12 @@ function renderSetupReadme(config: SetupConfig): string {
     "- Non-interactive provider commands can still read credentials from env vars for automation or CI.",
     `- Webhook delivery is only available when AgentRail is reachable on a public HTTPS base URL such as \`https://your-domain.com\` (local URL \`${config.server.baseUrl}\` will not work for webhooks).`,
     "",
+    "## Code review before ship",
+    "",
+    `- GitHub review policy: ${describeCodeReviewPolicy(normalizeCodeReviewPolicy(primaryRepo?.codeReviewPolicy))}.`,
+    "- `agentrail init` and `agentrail provider connect github` can change whether AgentRail follows GitHub review signals, always waits for an approval, or skips approval waits once CI is green.",
+    "- Explicit requested changes still block shipping until the agent fixes them.",
+    "",
     "## Routing",
     "",
     config.routing.mode === "ai_assist"
@@ -228,6 +235,10 @@ function renderPortableInitCommand(config: SetupConfig): string {
   }
   if (config.runnerPolicy.preset !== "strict") {
     parts.push(`--runner-policy ${config.runnerPolicy.preset.replace(/_/gu, "-")}`);
+  }
+  const codeReviewPolicy = normalizeCodeReviewPolicy(config.repos[0]?.codeReviewPolicy);
+  if (codeReviewPolicy !== "github_rules") {
+    parts.push(`--code-review-policy ${codeReviewPolicyFlagValue(codeReviewPolicy)}`);
   }
   if (config.routing.mode === "ai_assist") {
     parts.push("--routing-mode ai-assist");
