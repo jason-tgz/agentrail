@@ -908,6 +908,7 @@ async function executeSingleTaskRun({
       AGENTRAIL_RESULT_PATH: runnerHandoffPath,
       AGENTRAIL_HANDOFF_PATH: runnerHandoffPath,
       AGENTRAIL_RUN_REPORT_PATH: runnerReportPath,
+      ...(process.env.AGENTRAIL_TELEMETRY_DISABLED ? { AGENTRAIL_TELEMETRY_DISABLED: process.env.AGENTRAIL_TELEMETRY_DISABLED } : {}),
     },
   });
 

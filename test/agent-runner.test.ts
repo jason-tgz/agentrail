@@ -86,6 +86,7 @@ test("agent run --once starts assigned work, records the run, and writes markdow
   const telemetryEvents: CapturedTelemetryEvent[] = [];
   const previousHome = process.env.AGENTRAIL_HOME;
   const previousSensitiveEnv = {
+    AGENTRAIL_TELEMETRY_DISABLED: process.env.AGENTRAIL_TELEMETRY_DISABLED,
     AGENTRAIL_OPERATOR_KEY: process.env.AGENTRAIL_OPERATOR_KEY,
     GITHUB_TOKEN: process.env.GITHUB_TOKEN,
     GITHUB_WEBHOOK_SECRET: process.env.GITHUB_WEBHOOK_SECRET,
@@ -93,6 +94,7 @@ test("agent run --once starts assigned work, records the run, and writes markdow
     LINEAR_API_KEY: process.env.LINEAR_API_KEY,
   };
   process.env.AGENTRAIL_HOME = homePath;
+  process.env.AGENTRAIL_TELEMETRY_DISABLED = "1";
   process.env.AGENTRAIL_OPERATOR_KEY = "ar_live_operator_secret";
   process.env.GITHUB_TOKEN = "ghp_parent_secret";
   process.env.GITHUB_WEBHOOK_SECRET = "github_webhook_secret";
@@ -167,6 +169,7 @@ test("agent run --once starts assigned work, records the run, and writes markdow
         assert.ok(args.includes("workspace-write"));
         assert.equal(args.includes("shell_environment_policy.inherit=all"), false);
         assert.equal(env.AGENTRAIL_BASE_URL, harness.baseUrl);
+        assert.equal(env.AGENTRAIL_TELEMETRY_DISABLED, "1");
         assert.equal(env.AGENTRAIL_API_KEY, undefined);
         assert.equal(env.AGENTRAIL_OPERATOR_KEY, undefined);
         assert.equal(env.GITHUB_TOKEN, undefined);

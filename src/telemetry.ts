@@ -1,5 +1,5 @@
 export const DEFAULT_POSTHOG_HOST = "https://eu.i.posthog.com";
-export const DEFAULT_POSTHOG_PROJECT_KEY = "phc_oxgt9Yz345RtccWDKwqxMFyiu5fwcW8bvqRujawn3qVu";
+export const DEFAULT_POSTHOG_PROJECT_KEY = "phc_C3LLaTdBLkYrFCP9otHCBmUzqNLDccfaua5giMWGsusS";
 export const TELEMETRY_SCHEMA_VERSION = 1;
 
 export const TELEMETRY_EVENT_NAMES = [

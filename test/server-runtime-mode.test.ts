@@ -214,6 +214,7 @@ test("server mode normalizes telemetry config and observes runtime opt-out witho
       AGENTRAIL_HOME: homePath,
       AGENTRAIL_HOST: "127.0.0.1",
       AGENTRAIL_PORT: String(port),
+      AGENTRAIL_TELEMETRY_DISABLED: "0",
       AGENTRAIL_TELEMETRY_POSTHOG_KEY: "ph_test_key",
       AGENTRAIL_TELEMETRY_POSTHOG_HOST: telemetryHost,
       AGENTRAIL_OBSERVABILITY: "false",

@@ -1,6 +1,6 @@
 {
   "name": "@agentrail-core/cli",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Local source-available release candidate for the AgentRail task lifecycle API",
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
