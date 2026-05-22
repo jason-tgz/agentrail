@@ -203,12 +203,13 @@ export default function Compare() {
   return (
     <section
       id="compare"
+      className="ar-section"
       style={{ padding: "100px 0", borderTop: "1px solid var(--line)" }}
     >
-      <div className="max-w-[1320px] mx-auto px-8">
+      <div className="ar-container max-w-[1320px] mx-auto px-8">
         {/* Section header */}
         <div
-          className="grid gap-16 items-end mb-14 pb-7"
+          className="ar-section-header grid gap-16 items-end mb-14 pb-7"
           style={{
             gridTemplateColumns: "1fr 1.6fr",
             borderBottom: "1px solid var(--line)",
@@ -236,6 +237,7 @@ export default function Compare() {
               </span>
             </div>
             <h2
+              className="ar-section-title"
               style={{
                 fontFamily: "var(--font-sans)",
                 fontWeight: 400,
@@ -260,7 +262,7 @@ export default function Compare() {
               </em>
             </h2>
           </div>
-          <p style={{ fontSize: "17px", color: "var(--ink-2)", maxWidth: "540px" }}>
+          <p className="ar-copy" style={{ fontSize: "17px", color: "var(--ink-2)", maxWidth: "540px" }}>
             Everything you need to run coding agents ships in the source-available
             package. Cloud team features are on the roadmap and waitlist-gated
             until the managed service is ready.
@@ -268,13 +270,15 @@ export default function Compare() {
         </div>
 
         {/* Table */}
-        <div
-          style={{
-            border: "1px solid var(--line)",
-            borderRadius: "10px",
-            overflow: "hidden",
-          }}
-        >
+        <div className="ar-table-scroll">
+          <div
+            className="ar-compare-table"
+            style={{
+              border: "1px solid var(--line)",
+              borderRadius: "10px",
+              overflow: "hidden",
+            }}
+          >
           {/* Header row */}
           <div
             className="grid"
@@ -394,12 +398,13 @@ export default function Compare() {
               </div>
             </div>
           ))}
+          </div>
         </div>
 
         {/* Waitlist panel */}
         <div
           id="cloud-waitlist"
-          className="grid gap-7 mt-7 items-center"
+          className="ar-waitlist-panel grid gap-7 mt-7 items-center"
           style={{
             gridTemplateColumns: "1.1fr 0.9fr",
             border: "1px solid var(--line)",
@@ -447,7 +452,7 @@ export default function Compare() {
           </div>
           <form onSubmit={handleSubmit}>
             <div
-              className="grid gap-2.5"
+              className="ar-waitlist-form grid gap-2.5"
               style={{ gridTemplateColumns: "minmax(220px, 1fr) auto" }}
             >
               <label className="sr-only" htmlFor="cloud-email">

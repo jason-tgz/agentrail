@@ -2,14 +2,15 @@ export default function SDK() {
   return (
     <section
       id="sdk"
+      className="ar-section-large"
       style={{
         padding: "120px 0",
         borderTop: "1px solid var(--line)",
       }}
     >
-      <div className="max-w-[1320px] mx-auto px-8">
+      <div className="ar-container max-w-[1320px] mx-auto px-8">
         <div
-          className="grid gap-20 items-center"
+          className="ar-sdk-grid grid gap-20 items-center"
           style={{ gridTemplateColumns: "1fr 1.2fr" }}
         >
           {/* Left: copy */}
@@ -35,6 +36,7 @@ export default function SDK() {
               </span>
             </div>
             <h2
+              className="ar-section-title"
               style={{
                 fontFamily: "var(--font-sans)",
                 fontWeight: 400,
@@ -60,6 +62,7 @@ export default function SDK() {
               not a wrapper.
             </h2>
             <p
+              className="ar-copy"
               style={{
                 fontSize: "17px",
                 color: "var(--ink-2)",
@@ -86,7 +89,7 @@ export default function SDK() {
               external dependency.
             </p>
             <div
-              className="flex gap-6 mt-8"
+              className="ar-sdk-meta flex gap-6 mt-8"
               style={{
                 fontFamily: "var(--font-mono)",
                 fontSize: "11px",
@@ -102,6 +105,7 @@ export default function SDK() {
 
           {/* Right: code window */}
           <div
+            className="ar-code-window ar-surface"
             style={{
               border: "1px solid #0a0b0a",
               borderRadius: "10px",
@@ -112,6 +116,7 @@ export default function SDK() {
           >
             {/* Tabs */}
             <div
+              className="ar-sdk-tabs"
               style={{
                 display: "flex",
                 borderBottom: "1px solid #0a0b0a",
@@ -121,6 +126,7 @@ export default function SDK() {
               {["index.ts", "agent.py", "schema.ts"].map((tab, i) => (
                 <div
                   key={tab}
+                  className="ar-sdk-tab"
                   style={{
                     padding: "11px 18px",
                     fontFamily: "var(--font-mono)",
@@ -152,6 +158,7 @@ export default function SDK() {
 
             {/* Code body */}
             <pre
+              className="ar-sdk-code"
               style={{
                 padding: "22px 24px 26px",
                 fontFamily: "var(--font-mono)",

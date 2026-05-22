@@ -67,6 +67,7 @@ const logos = [
 export default function LogoCloud() {
   return (
     <section
+      className="ar-section-compact"
       style={{
         borderTop: "1px solid var(--line)",
         borderBottom: "1px solid var(--line)",
@@ -74,7 +75,7 @@ export default function LogoCloud() {
         background: "linear-gradient(180deg, transparent, rgba(12,20,32,0.02))",
       }}
     >
-      <div className="max-w-[1320px] mx-auto px-8">
+      <div className="ar-container max-w-[1320px] mx-auto px-8">
         <p
           className="text-center mb-12"
           style={{
@@ -88,7 +89,7 @@ export default function LogoCloud() {
           Connects to your existing stack
         </p>
 
-        <div className="flex flex-wrap justify-center items-center gap-16">
+        <div className="ar-logo-grid flex flex-wrap justify-center items-center gap-16">
           {logos.map((logo) => (
             <div
               key={logo.name}

@@ -102,6 +102,7 @@ function CodeBlock({ code }: { code: string }) {
 
   return (
     <pre
+      className="ar-code-block"
       style={{
         marginTop: "auto",
         background: "var(--code-bg)",
@@ -127,15 +128,16 @@ export default function Lifecycle() {
   return (
     <section
       id="lifecycle"
+      className="ar-section"
       style={{
         padding: "100px 0",
         borderTop: "1px solid var(--line)",
       }}
     >
-      <div className="max-w-[1320px] mx-auto px-8">
+      <div className="ar-container max-w-[1320px] mx-auto px-8">
         {/* Section header */}
         <div
-          className="grid gap-16 items-end mb-14 pb-7"
+          className="ar-section-header grid gap-16 items-end mb-14 pb-7"
           style={{
             gridTemplateColumns: "1fr 1.6fr",
             borderBottom: "1px solid var(--line)",
@@ -163,6 +165,7 @@ export default function Lifecycle() {
               </span>
             </div>
             <h2
+              className="ar-section-title"
               style={{
                 fontFamily: "var(--font-sans)",
                 fontWeight: 400,
@@ -188,7 +191,7 @@ export default function Lifecycle() {
               loop.
             </h2>
           </div>
-          <p style={{ fontSize: "17px", color: "var(--ink-2)", maxWidth: "540px" }}>
+          <p className="ar-copy" style={{ fontSize: "17px", color: "var(--ink-2)", maxWidth: "540px" }}>
             Every task moves through five well-defined stages — from the moment
             a ticket arrives to the moment the PR merges. Transitions are
             atomic, idempotent, and observable at every step.
@@ -197,18 +200,19 @@ export default function Lifecycle() {
 
         {/* Lifecycle grid */}
         <div
-          className="grid gap-16"
+          className="ar-lifecycle-grid grid gap-16"
           style={{ gridTemplateColumns: "280px 1fr" }}
         >
           {/* Stage list */}
           <div
+            className="ar-lifecycle-list"
             style={{ borderTop: "1px solid var(--line)" }}
           >
             {STAGES.map((s, i) => (
               <button
                 key={s.num}
                 onClick={() => setActive(i)}
-                className="w-full text-left"
+                className="ar-lifecycle-tab w-full text-left"
                 style={{
                   display: "grid",
                   gridTemplateColumns: "36px 1fr 14px",
@@ -289,8 +293,10 @@ export default function Lifecycle() {
                 flexDirection: "column",
                 boxShadow: "0 1px 0 rgba(12,20,32,0.04)",
               }}
+              className="ar-stage-card"
             >
               <div
+                className="ar-stage-num"
                 style={{
                   fontFamily: "var(--font-serif)",
                   fontStyle: "italic",
@@ -304,6 +310,7 @@ export default function Lifecycle() {
                 {stage.num}
               </div>
               <h3
+                className="ar-stage-title"
                 style={{
                   fontFamily: "var(--font-sans)",
                   fontWeight: 500,
@@ -320,6 +327,7 @@ export default function Lifecycle() {
                 }}
               />
               <p
+                className="ar-copy"
                 style={{
                   color: "var(--ink-2)",
                   fontSize: "15.5px",

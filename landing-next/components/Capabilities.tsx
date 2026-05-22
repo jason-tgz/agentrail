@@ -109,11 +109,11 @@ const caps = [
 
 export default function Capabilities() {
   return (
-    <section id="product" style={{ padding: "100px 0" }}>
-      <div className="max-w-[1320px] mx-auto px-8">
+    <section id="product" className="ar-section" style={{ padding: "100px 0" }}>
+      <div className="ar-container max-w-[1320px] mx-auto px-8">
         {/* Section header */}
         <div
-          className="grid gap-16 items-end mb-14 pb-7"
+          className="ar-section-header grid gap-16 items-end mb-14 pb-7"
           style={{
             gridTemplateColumns: "1fr 1.6fr",
             borderBottom: "1px solid var(--line)",
@@ -141,6 +141,7 @@ export default function Capabilities() {
               </span>
             </div>
             <h2
+              className="ar-section-title"
               style={{
                 fontFamily: "var(--font-sans)",
                 fontWeight: 400,
@@ -167,6 +168,7 @@ export default function Capabilities() {
             </h2>
           </div>
           <p
+            className="ar-copy"
             style={{
               fontSize: "17px",
               color: "var(--ink-2)",
@@ -181,7 +183,7 @@ export default function Capabilities() {
 
         {/* Caps grid */}
         <div
-          className="grid"
+          className="ar-card-grid-4 grid"
           style={{
             gridTemplateColumns: "repeat(4, 1fr)",
             borderTop: "1px solid var(--line)",
@@ -191,7 +193,7 @@ export default function Capabilities() {
           {caps.map((cap) => (
             <div
               key={cap.title}
-              className="flex flex-col justify-between relative"
+              className="ar-card flex flex-col justify-between relative"
               style={{
                 padding: "32px 24px",
                 borderRight: "1px solid var(--line)",

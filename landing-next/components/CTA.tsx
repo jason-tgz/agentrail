@@ -3,6 +3,7 @@ import Link from "next/link";
 export default function CTA() {
   return (
     <section
+      className="ar-cta-section"
       style={{
         padding: "140px 0 120px",
         textAlign: "center",
@@ -50,8 +51,9 @@ export default function CTA() {
         />
       </div>
 
-      <div className="max-w-[1320px] mx-auto px-8 relative" style={{ zIndex: 1 }}>
+      <div className="ar-container max-w-[1320px] mx-auto px-8 relative" style={{ zIndex: 1 }}>
         <h2
+          className="ar-cta-title"
           style={{
             fontFamily: "var(--font-sans)",
             fontWeight: 400,
@@ -90,6 +92,7 @@ export default function CTA() {
 
         {/* Install card */}
         <div
+          className="ar-install-card"
           style={{
             display: "inline-block",
             margin: "28px auto 0",
@@ -108,7 +111,7 @@ export default function CTA() {
         </div>
 
         <div
-          className="flex gap-3 justify-center mt-10 relative"
+          className="ar-cta-row flex gap-3 justify-center mt-10 relative"
           style={{ zIndex: 1 }}
         >
           <a

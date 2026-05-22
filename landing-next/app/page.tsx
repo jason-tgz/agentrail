@@ -28,11 +28,12 @@ export default function Home() {
         {/* 05 / Availability metrics */}
         <section
           id="metrics"
+          className="ar-section"
           style={{ padding: "100px 0", borderTop: "1px solid var(--line)" }}
         >
-          <div className="max-w-[1320px] mx-auto px-8">
+          <div className="ar-container max-w-[1320px] mx-auto px-8">
             <div
-              className="grid gap-16 items-end mb-14 pb-7"
+              className="ar-section-header grid gap-16 items-end mb-14 pb-7"
               style={{
                 gridTemplateColumns: "1fr 1.6fr",
                 borderBottom: "1px solid var(--line)",
@@ -60,6 +61,7 @@ export default function Home() {
                   </span>
                 </div>
                 <h2
+                  className="ar-section-title"
                   style={{
                     fontFamily: "var(--font-sans)",
                     fontWeight: 400,
@@ -85,6 +87,7 @@ export default function Home() {
                 </h2>
               </div>
               <p
+                className="ar-copy"
                 style={{
                   fontSize: "17px",
                   color: "var(--ink-2)",
@@ -98,7 +101,7 @@ export default function Home() {
             </div>
 
             <div
-              className="grid"
+              className="ar-metrics-grid grid"
               style={{
                 gridTemplateColumns: "repeat(4, 1fr)",
                 borderTop: "1px solid var(--line)",
@@ -192,6 +195,7 @@ export default function Home() {
 
         {/* Quote */}
         <section
+          className="ar-section-large"
           style={{
             padding: "120px 0",
             borderTop: "1px solid var(--line)",
@@ -199,7 +203,7 @@ export default function Home() {
           }}
         >
           <div
-            className="max-w-[1320px] mx-auto px-8 grid gap-12 items-center"
+            className="ar-container ar-quote-grid max-w-[1320px] mx-auto px-8 grid gap-12 items-center"
             style={{ gridTemplateColumns: "200px 1fr 200px" }}
           >
             <div

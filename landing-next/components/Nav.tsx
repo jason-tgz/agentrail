@@ -14,11 +14,11 @@ export default function Nav() {
       }}
     >
       <div
-        className="max-w-[1320px] mx-auto px-8 h-full grid items-center"
+        className="ar-container ar-nav-inner max-w-[1320px] mx-auto px-8 h-full grid items-center"
         style={{ gridTemplateColumns: "1fr auto 1fr" }}
       >
         {/* Left: Wordmark */}
-        <div className="flex items-center gap-2.5">
+        <div className="ar-nav-brand flex items-center gap-2.5">
           <svg
             width="22"
             height="22"
@@ -45,7 +45,7 @@ export default function Nav() {
             AgentRail
           </span>
           <span
-            className="ml-1"
+            className="ar-nav-version ml-1"
             style={{
               fontFamily: "var(--font-mono)",
               fontSize: "10px",
@@ -118,7 +118,7 @@ export default function Nav() {
           <a
             href="https://github.com/oxnw/agentrail"
             className={cn(
-              "hidden sm:inline-flex items-center gap-2 transition-colors",
+              "ar-star-link inline-flex items-center gap-2 transition-colors",
               "border rounded-md"
             )}
             style={{
@@ -131,7 +131,8 @@ export default function Nav() {
               fontFamily: "var(--font-sans)",
             }}
           >
-            Star on GitHub
+            <span className="hidden sm:inline">Star on GitHub</span>
+            <span className="inline sm:hidden">Star</span>
             <svg
               width="12"
               height="12"
@@ -145,6 +146,7 @@ export default function Nav() {
           </a>
           <a
             href="#product"
+            className="ar-nav-primary"
             style={{
               fontSize: "13.5px",
               fontWeight: 500,

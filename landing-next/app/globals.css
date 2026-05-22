@@ -116,3 +116,339 @@
 .animate-marquee {
   animation: marquee 50s linear infinite;
 }
+
+/* Mobile landing-page layout helpers */
+.ar-surface,
+.ar-workflow-card,
+.ar-code-window,
+.ar-compare-table,
+.ar-table-scroll,
+.ar-stage-card,
+.ar-install-card {
+  min-width: 0;
+}
+
+.ar-table-scroll {
+  width: 100%;
+}
+
+.ar-task-title,
+.ar-task-repo,
+.ar-task-agent,
+.ar-cell-label {
+  min-width: 0;
+}
+
+@media (max-width: 1024px) {
+  .ar-hero-grid,
+  .ar-sdk-grid,
+  .ar-lifecycle-grid,
+  .ar-waitlist-panel,
+  .ar-quote-grid,
+  .ar-footer-grid {
+    grid-template-columns: 1fr !important;
+  }
+
+  .ar-section-header {
+    grid-template-columns: 1fr !important;
+    gap: 24px !important;
+  }
+
+  .ar-card-grid-4,
+  .ar-metrics-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+
+  .ar-before-after-grid {
+    grid-template-columns: 1fr !important;
+    gap: 36px !important;
+  }
+
+  .ar-before-after-divider {
+    width: 100% !important;
+    height: 1px !important;
+    align-self: auto !important;
+    margin: 4px 0 !important;
+  }
+
+  .ar-before-after-divider > div {
+    padding: 0 10px !important;
+    flex-direction: row !important;
+  }
+}
+
+@media (max-width: 760px) {
+  .ar-container {
+    padding-left: 20px !important;
+    padding-right: 20px !important;
+  }
+
+  .ar-nav-inner {
+    grid-template-columns: minmax(0, 1fr) auto !important;
+    padding-left: 16px !important;
+    padding-right: 16px !important;
+  }
+
+  .ar-nav-brand {
+    min-width: 0;
+  }
+
+  .ar-nav-version {
+    display: none !important;
+  }
+
+  .ar-nav-primary {
+    padding: 8px 12px !important;
+    white-space: nowrap;
+  }
+
+  .ar-star-link {
+    padding: 8px 10px !important;
+    white-space: nowrap;
+  }
+
+  .ar-hero-shell {
+    min-height: auto !important;
+  }
+
+  .ar-hero-section,
+  .ar-section {
+    padding-top: 72px !important;
+    padding-bottom: 64px !important;
+  }
+
+  .ar-section-compact {
+    padding-top: 56px !important;
+    padding-bottom: 56px !important;
+  }
+
+  .ar-section-large,
+  .ar-cta-section {
+    padding-top: 80px !important;
+    padding-bottom: 72px !important;
+  }
+
+  .ar-eyebrow-row {
+    align-items: flex-start !important;
+    flex-wrap: wrap;
+    gap: 12px !important;
+    margin-bottom: 32px !important;
+  }
+
+  .ar-eyebrow-rule {
+    flex-basis: 100%;
+    order: 3;
+  }
+
+  .ar-hero-title,
+  .ar-cta-title {
+    font-size: clamp(44px, 14vw, 64px) !important;
+    letter-spacing: 0 !important;
+    line-height: 0.98 !important;
+  }
+
+  .ar-section-title {
+    font-size: clamp(34px, 11vw, 48px) !important;
+    letter-spacing: 0 !important;
+  }
+
+  .ar-copy {
+    font-size: 16px !important;
+  }
+
+  .ar-cta-row {
+    align-items: stretch !important;
+    flex-direction: column;
+  }
+
+  .ar-cta-row > a,
+  .ar-cta-row > button {
+    justify-content: center;
+    width: 100%;
+  }
+
+  .ar-hero-meta,
+  .ar-sdk-meta {
+    align-items: flex-start !important;
+    flex-direction: column;
+    gap: 8px !important;
+  }
+
+  .ar-workflow-card {
+    border-radius: 10px !important;
+  }
+
+  .ar-workflow-header {
+    align-items: flex-start !important;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .ar-workflow-rail {
+    overflow-x: auto;
+    padding-bottom: 8px !important;
+  }
+
+  .ar-workflow-steps {
+    min-width: 100%;
+  }
+
+  .ar-task-row {
+    grid-template-columns: 24px minmax(0, 1fr) !important;
+    row-gap: 7px !important;
+  }
+
+  .ar-task-title {
+    overflow-wrap: anywhere;
+  }
+
+  .ar-task-repo {
+    display: block;
+    margin-left: 0 !important;
+    margin-top: 4px;
+    overflow-wrap: anywhere;
+  }
+
+  .ar-task-status,
+  .ar-task-agent {
+    grid-column: 2;
+    justify-self: start;
+  }
+
+  .ar-card-grid-3,
+  .ar-card-grid-4,
+  .ar-metrics-grid {
+    grid-template-columns: 1fr !important;
+  }
+
+  .ar-card-grid-3,
+  .ar-card-grid-4,
+  .ar-metrics-grid,
+  .ar-problem-grid {
+    border-left: 1px solid var(--line) !important;
+  }
+
+  .ar-card {
+    min-height: auto !important;
+    padding: 26px 22px !important;
+  }
+
+  .ar-logo-grid {
+    gap: 32px !important;
+  }
+
+  .ar-lifecycle-list {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    border-top: 0 !important;
+    padding-bottom: 8px;
+  }
+
+  .ar-lifecycle-tab {
+    grid-template-columns: 1fr !important;
+    gap: 6px !important;
+    min-width: 0;
+    padding: 12px 6px !important;
+  }
+
+  .ar-lifecycle-tab svg {
+    display: none;
+  }
+
+  .ar-lifecycle-tab span:last-of-type {
+    font-size: 14px !important;
+  }
+
+  .ar-stage-card {
+    padding: 24px 20px !important;
+    min-height: auto !important;
+  }
+
+  .ar-stage-num {
+    font-size: 44px !important;
+  }
+
+  .ar-stage-title {
+    font-size: 26px !important;
+  }
+
+  .ar-code-block,
+  .ar-sdk-code {
+    font-size: 11.5px !important;
+    line-height: 1.65 !important;
+  }
+
+  .ar-sdk-tabs {
+    overflow-x: auto;
+  }
+
+  .ar-sdk-tab {
+    flex: 0 0 auto;
+  }
+
+  .ar-table-scroll {
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+    border-radius: 10px;
+  }
+
+  .ar-compare-table {
+    min-width: 720px;
+  }
+
+  .ar-waitlist-form {
+    grid-template-columns: 1fr !important;
+  }
+
+  .ar-waitlist-form button {
+    justify-content: center;
+    width: 100%;
+  }
+
+  .ar-install-card {
+    display: block !important;
+    max-width: 100%;
+    overflow-x: auto;
+    white-space: nowrap;
+  }
+
+  .ar-footer-bottom {
+    align-items: flex-start !important;
+    flex-direction: column;
+    gap: 10px;
+  }
+}
+
+@media (max-width: 420px) {
+  .ar-container {
+    padding-left: 16px !important;
+    padding-right: 16px !important;
+  }
+
+  .ar-nav-primary {
+    padding-left: 10px !important;
+    padding-right: 10px !important;
+  }
+
+  .ar-hero-title,
+  .ar-cta-title {
+    font-size: clamp(40px, 13vw, 52px) !important;
+  }
+
+  .ar-product-hunt-badge img {
+    height: auto;
+    max-width: 100%;
+  }
+
+  .ar-before-after-panel {
+    min-width: 520px;
+  }
+
+  .ar-before-after-scroll {
+    margin-left: -16px;
+    margin-right: -16px;
+    overflow-x: auto;
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+}

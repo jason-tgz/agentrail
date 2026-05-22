@@ -5,11 +5,11 @@ import Link from "next/link";
 export default function Hero() {
   return (
     <div
-      className="flex flex-col"
+      className="ar-hero-shell flex flex-col"
       style={{ minHeight: "calc(100vh - 56px)" }}
     >
       {/* ── Hero body ── */}
-      <section className="flex-1 relative" style={{ padding: "96px 0 56px" }}>
+      <section className="ar-hero-section flex-1 relative" style={{ padding: "96px 0 56px" }}>
         {/* Subtle grid background */}
         <div
           aria-hidden="true"
@@ -27,11 +27,11 @@ export default function Hero() {
         />
 
         <div
-          className="relative z-10 max-w-[1320px] mx-auto px-8"
+          className="ar-container relative z-10 max-w-[1320px] mx-auto px-8"
           style={{ position: "relative", zIndex: 1 }}
         >
           {/* Eyebrow */}
-          <div className="flex items-center gap-3.5 mb-9">
+          <div className="ar-eyebrow-row flex items-center gap-3.5 mb-9">
             <span
               className="inline-flex items-center gap-2"
               style={{
@@ -58,6 +58,7 @@ export default function Hero() {
               Now in open beta · source-available
             </span>
             <span
+              className="ar-eyebrow-rule"
               style={{
                 flex: 1,
                 height: "1px",
@@ -80,12 +81,13 @@ export default function Hero() {
 
           {/* Two-column grid */}
           <div
-            className="grid gap-16 items-end"
+            className="ar-hero-grid grid gap-16 items-end"
             style={{ gridTemplateColumns: "1.05fr 0.95fr" }}
           >
             {/* Left */}
             <div>
               <h1
+                className="ar-hero-title"
                 style={{
                   fontFamily: "var(--font-sans)",
                   fontWeight: 400,
@@ -114,6 +116,7 @@ export default function Hero() {
               </h1>
 
               <p
+                className="ar-copy"
                 style={{
                   marginTop: "28px",
                   maxWidth: "520px",
@@ -129,7 +132,7 @@ export default function Hero() {
                 and handles the full loop.
               </p>
 
-              <div className="flex items-center gap-3 mt-9">
+              <div className="ar-cta-row flex items-center gap-3 mt-9">
                 <a
                   href="https://github.com/oxnw/agentrail"
                   style={{
@@ -187,7 +190,7 @@ export default function Hero() {
               </div>
 
               <div
-                className="flex items-center gap-6 mt-7"
+                className="ar-hero-meta flex items-center gap-6 mt-7"
                 style={{
                   fontFamily: "var(--font-mono)",
                   fontSize: "11px",
@@ -197,6 +200,7 @@ export default function Hero() {
                 <span>npm i @agentrail-core/cli · pip install agentrail · Source-available license</span>
               </div>
                 <a
+                  className="ar-product-hunt-badge"
                   href="https://www.producthunt.com/products/agentrail?embed=true&utm_source=badge-featured&utm_medium=badge&utm_campaign=badge-agentrail"
                   target="_blank"
                   rel="noopener noreferrer"
@@ -215,6 +219,7 @@ export default function Hero() {
 
             {/* Right: Workflow card */}
             <div
+              className="ar-workflow-card ar-surface"
               style={{
                 border: "1px solid var(--line)",
                 background: "var(--bg-2)",
@@ -226,7 +231,7 @@ export default function Hero() {
             >
               {/* Card header */}
               <div
-                className="flex items-center justify-between"
+                className="ar-workflow-header flex items-center justify-between"
                 style={{
                   padding: "12px 16px",
                   borderBottom: "1px solid var(--line)",
@@ -258,7 +263,7 @@ export default function Hero() {
               {/* Card body */}
               <div style={{ padding: "18px 18px 22px" }}>
                 {/* Rail */}
-                <div className="relative" style={{ padding: "8px 4px 4px" }}>
+                <div className="ar-workflow-rail relative" style={{ padding: "8px 4px 4px" }}>
                   <div
                     style={{
                       position: "absolute",
@@ -281,7 +286,7 @@ export default function Hero() {
                     }}
                   />
                   <div
-                    className="relative grid"
+                    className="ar-workflow-steps relative grid"
                     style={{ gridTemplateColumns: "repeat(5, 1fr)" }}
                   >
                     {[
@@ -377,7 +382,7 @@ export default function Hero() {
                   ].map((task, i, arr) => (
                     <div
                       key={task.id}
-                      className="grid items-center gap-3.5"
+                      className="ar-task-row grid items-center gap-3.5"
                       style={{
                         gridTemplateColumns: "24px 1fr auto auto",
                         padding: "12px 4px",
@@ -397,9 +402,10 @@ export default function Hero() {
                       >
                         {task.id.split("-")[1]}
                       </span>
-                      <div style={{ color: "var(--ink)" }}>
+                      <div className="ar-task-title" style={{ color: "var(--ink)" }}>
                         {task.title}
                         <span
+                          className="ar-task-repo"
                           style={{
                             color: "var(--ink-3)",
                             fontFamily: "var(--font-mono)",
@@ -411,6 +417,7 @@ export default function Hero() {
                         </span>
                       </div>
                       <span
+                        className="ar-task-status"
                         style={{
                           fontFamily: "var(--font-mono)",
                           fontSize: "10px",
@@ -446,6 +453,7 @@ export default function Hero() {
                         {task.statusLabel}
                       </span>
                       <span
+                        className="ar-task-agent"
                         style={{
                           fontFamily: "var(--font-mono)",
                           fontSize: "11px",

@@ -22,6 +22,7 @@ export default function Problem() {
   return (
     <section
       id="problem"
+      className="ar-section"
       style={{
         background: "linear-gradient(180deg, transparent, rgba(12,20,32,0.025))",
         borderTop: "1px solid var(--line)",
@@ -29,10 +30,10 @@ export default function Problem() {
         padding: "100px 0",
       }}
     >
-      <div className="max-w-[1320px] mx-auto px-8">
+      <div className="ar-container max-w-[1320px] mx-auto px-8">
         {/* Section header */}
         <div
-          className="grid gap-16 items-end mb-14 pb-7"
+          className="ar-section-header grid gap-16 items-end mb-14 pb-7"
           style={{
             gridTemplateColumns: "1fr 1.6fr",
             borderBottom: "1px solid var(--line)",
@@ -60,6 +61,7 @@ export default function Problem() {
               </span>
             </div>
             <h2
+              className="ar-section-title"
               style={{
                 fontFamily: "var(--font-sans)",
                 fontWeight: 400,
@@ -87,6 +89,7 @@ export default function Problem() {
             </h2>
           </div>
           <p
+            className="ar-copy"
             style={{
               fontSize: "17px",
               color: "var(--ink-2)",
@@ -102,7 +105,7 @@ export default function Problem() {
 
         {/* Problem grid */}
         <div
-          className="grid"
+          className="ar-card-grid-3 ar-problem-grid grid"
           style={{
             gridTemplateColumns: "repeat(3, 1fr)",
             borderLeft: "1px solid var(--line)",
@@ -111,7 +114,7 @@ export default function Problem() {
           {problems.map((p) => (
             <div
               key={p.num}
-              className="relative flex flex-col justify-between"
+              className="ar-card relative flex flex-col justify-between"
               style={{
                 borderRight: "1px solid var(--line)",
                 padding: "36px 28px 40px",

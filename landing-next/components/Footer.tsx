@@ -8,9 +8,9 @@ export default function Footer() {
         padding: "48px 0 32px",
       }}
     >
-      <div className="max-w-[1320px] mx-auto px-8">
+      <div className="ar-container max-w-[1320px] mx-auto px-8">
         <div
-          className="grid gap-12"
+          className="ar-footer-grid grid gap-12"
           style={{ gridTemplateColumns: "1.4fr 1fr 1fr 1fr 1fr" }}
         >
           {/* Brand col */}
@@ -245,7 +245,7 @@ export default function Footer() {
 
         {/* Footer bottom */}
         <div
-          className="flex justify-between items-center mt-14 pt-5"
+          className="ar-footer-bottom flex justify-between items-center mt-14 pt-5"
           style={{
             borderTop: "1px solid var(--line)",
             fontFamily: "var(--font-mono)",

@@ -433,7 +433,7 @@ export default function BeforeAfter() {
   const unit = 22 * 1.3;
 
   return (
-    <section style={{ background: 'var(--bg)', padding: '100px 0 80px', position: 'relative', overflow: 'hidden' }}>
+    <section className="ar-section" style={{ background: 'var(--bg)', padding: '100px 0 80px', position: 'relative', overflow: 'hidden' }}>
       {/* Blueprint dot + grid background */}
       <div aria-hidden="true" style={{
         position: 'absolute', inset: 0, pointerEvents: 'none',
@@ -445,7 +445,7 @@ export default function BeforeAfter() {
         backgroundSize: '24px 24px, 96px 96px, 96px 96px',
       }} />
 
-      <div className="relative max-w-[1540px] mx-auto px-8" style={{ zIndex: 1 }}>
+      <div className="ar-container relative max-w-[1540px] mx-auto px-8" style={{ zIndex: 1 }}>
         {/* Heading */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '14px' }}>
           <span style={{ width: '28px', height: '1px', background: 'var(--accent)', display: 'inline-block' }} />
@@ -453,19 +453,19 @@ export default function BeforeAfter() {
             03 / Architecture
           </span>
         </div>
-        <h2 style={{ fontFamily: 'var(--font-sans)', fontWeight: 400, fontSize: 'clamp(36px, 4.4vw, 60px)', lineHeight: 1.0, letterSpacing: '-0.025em', margin: '0 0 16px', color: 'var(--ink)' }}>
+        <h2 className="ar-section-title" style={{ fontFamily: 'var(--font-sans)', fontWeight: 400, fontSize: 'clamp(36px, 4.4vw, 60px)', lineHeight: 1.0, letterSpacing: '-0.025em', margin: '0 0 16px', color: 'var(--ink)' }}>
           Many agents, many tools,{' '}
           <em style={{ fontFamily: 'var(--font-serif)', fontStyle: 'italic', fontWeight: 300, color: 'var(--accent)' }}>one rail</em>.
         </h2>
-        <p style={{ fontSize: '17px', color: 'var(--ink-2)', maxWidth: '540px', margin: '0 0 48px' }}>
+        <p className="ar-copy" style={{ fontSize: '17px', color: 'var(--ink-2)', maxWidth: '540px', margin: '0 0 48px' }}>
           N×M bespoke integrations becomes N+M. One connection per agent, one per tool, a shared lifecycle for every ticket.
         </p>
 
         {/* Two-panel scene — no card, floats on page background */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', gap: 0, alignItems: 'stretch' }}>
+        <div className="ar-before-after-grid ar-before-after-scroll" style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', gap: 0, alignItems: 'stretch' }}>
 
           {/* Before panel */}
-          <div style={{ minWidth: 0 }}>
+          <div className="ar-before-after-panel" style={{ minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '16px' }}>
               <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#e8741f', flexShrink: 0 }} />
               <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', letterSpacing: '0.12em', textTransform: 'uppercase', color: '#4a576b' }}>Without AgentRail</span>
@@ -479,7 +479,7 @@ export default function BeforeAfter() {
           </div>
 
           {/* Divider */}
-          <div style={{ position: 'relative', width: '1px', background: '#c4ccd6', alignSelf: 'stretch', margin: '40px 32px' }}>
+          <div className="ar-before-after-divider" style={{ position: 'relative', width: '1px', background: '#c4ccd6', alignSelf: 'stretch', margin: '40px 32px' }}>
             <div style={{ position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%,-50%)', background: 'var(--bg)', padding: '10px 0', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '5px' }}>
               <svg viewBox="0 0 14 14" fill="none" style={{ width: '14px', height: '14px' }}>
                 <path d="M2 7h10M8 3l4 4-4 4" stroke="#00875a" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"/>
@@ -488,7 +488,7 @@ export default function BeforeAfter() {
           </div>
 
           {/* After panel */}
-          <div style={{ minWidth: 0 }}>
+          <div className="ar-before-after-panel" style={{ minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '16px' }}>
               <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#00875a', flexShrink: 0 }} />
               <span style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', letterSpacing: '0.12em', textTransform: 'uppercase', color: '#4a576b' }}>With AgentRail</span>

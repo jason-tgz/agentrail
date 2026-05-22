@@ -26,6 +26,47 @@ const TITLE = "AgentRail — Coding agents that close tickets, end-to-end";
 const DESCRIPTION =
   "AgentRail is the API layer between your AI coding agents and your dev tools. One integration. Real task lifecycle. No prompt engineering required.";
 
+const schemaOrg = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Organization",
+      name: "AgentRail",
+      url: "https://agentrail.app",
+      description:
+        "AgentRail is the API layer between your AI coding agents and your dev tools.",
+      sameAs: ["https://github.com/oxnw/agentrail"],
+    },
+    {
+      "@type": "WebSite",
+      name: "AgentRail",
+      url: "https://agentrail.app",
+      potentialAction: {
+        "@type": "SearchAction",
+        target: {
+          "@type": "EntryPoint",
+          urlTemplate: "https://agentrail.app/docs?q={search_term_string}",
+        },
+        "query-input": "required name=search_term_string",
+      },
+    },
+    {
+      "@type": "SoftwareApplication",
+      name: "AgentRail",
+      applicationCategory: "DeveloperApplication",
+      operatingSystem: "Any",
+      url: "https://agentrail.app",
+      description:
+        "Control plane for AI coding agents. One API integration connects agents to your full dev tool stack — tickets, CI, review, and merge.",
+      offers: {
+        "@type": "Offer",
+        price: "0",
+        priceCurrency: "USD",
+      },
+    },
+  ],
+};
+
 export const metadata: Metadata = {
   title: TITLE,
   description: DESCRIPTION,
@@ -88,47 +129,7 @@ export default function RootLayout({
           id="schema-org"
           type="application/ld+json"
           dangerouslySetInnerHTML={{
-            __html: JSON.stringify([
-              {
-                "@context": "https://schema.org",
-                "@type": "Organization",
-                name: "AgentRail",
-                url: "https://agentrail.app",
-                description:
-                  "AgentRail is the API layer between your AI coding agents and your dev tools.",
-                sameAs: ["https://github.com/oxnw/agentrail"],
-              },
-              {
-                "@context": "https://schema.org",
-                "@type": "WebSite",
-                name: "AgentRail",
-                url: "https://agentrail.app",
-                potentialAction: {
-                  "@type": "SearchAction",
-                  target: {
-                    "@type": "EntryPoint",
-                    urlTemplate:
-                      "https://agentrail.app/docs?q={search_term_string}",
-                  },
-                  "query-input": "required name=search_term_string",
-                },
-              },
-              {
-                "@context": "https://schema.org",
-                "@type": "SoftwareApplication",
-                name: "AgentRail",
-                applicationCategory: "DeveloperApplication",
-                operatingSystem: "Any",
-                url: "https://agentrail.app",
-                description:
-                  "Control plane for AI coding agents. One API integration connects agents to your full dev tool stack — tickets, CI, review, and merge.",
-                offers: {
-                  "@type": "Offer",
-                  price: "0",
-                  priceCurrency: "USD",
-                },
-              },
-            ]),
+            __html: JSON.stringify(schemaOrg).replace(/</g, "\\u003c"),
           }}
         />
       </body>
