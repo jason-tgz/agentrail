@@ -18,6 +18,24 @@ const notion = new Client({
 
 const n2m = new NotionToMarkdown({ notionClient: notion });
 
+// Handle block types that notion-to-md struggles with
+n2m.setCustomTransformer("callout", async (block: any) => {
+  const text = block.callout?.rich_text?.map((t: any) => t.plain_text).join("") ?? "";
+  const emoji = block.callout?.icon?.emoji ?? "💡";
+  return `> ${emoji} ${text}`;
+});
+
+n2m.setCustomTransformer("image", async (block: any) => {
+  const url =
+    block.image?.external?.url ?? block.image?.file?.url ?? "";
+  const caption =
+    block.image?.caption?.map((t: any) => t.plain_text).join("") ?? "";
+  if (!url) return "";
+  return `![${caption}](${url})`;
+});
+
+n2m.setCustomTransformer("divider", async () => "---");
+
 function extractRichText(
   prop: { type: string; rich_text?: Array<{ plain_text: string }> } | undefined
 ): string {

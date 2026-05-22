@@ -1,3 +1,5 @@
+"use client";
+
 import Link from "next/link";
 import { BlogPost } from "@/lib/notion";
 
