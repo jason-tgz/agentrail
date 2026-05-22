@@ -215,6 +215,7 @@ export default function Footer() {
             </h5>
             {[
               { label: "About", href: "https://github.com/oxnw/agentrail" },
+              { label: "Blog", href: "/blog" },
               {
                 label: "Security",
                 href: "https://github.com/oxnw/agentrail/blob/main/SECURITY.md",
