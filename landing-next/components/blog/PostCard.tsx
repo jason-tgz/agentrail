@@ -18,8 +18,8 @@ export default function PostCard({ post }: { post: BlogPost }) {
       style={{
         display: "flex",
         flexDirection: "column",
-        background: "#0D1B2A",
-        border: "1px solid rgba(255,255,255,0.08)",
+        background: "var(--bg-2)",
+        border: "1px solid var(--line)",
         borderRadius: "8px",
         padding: "28px 28px 24px",
         textDecoration: "none",
@@ -28,13 +28,13 @@ export default function PostCard({ post }: { post: BlogPost }) {
       }}
       onMouseEnter={(e) => {
         (e.currentTarget as HTMLAnchorElement).style.borderColor =
-          "rgba(255,107,53,0.4)";
+          "var(--accent)";
         (e.currentTarget as HTMLAnchorElement).style.transform =
           "translateY(-2px)";
       }}
       onMouseLeave={(e) => {
         (e.currentTarget as HTMLAnchorElement).style.borderColor =
-          "rgba(255,255,255,0.08)";
+          "var(--line)";
         (e.currentTarget as HTMLAnchorElement).style.transform = "translateY(0)";
       }}
     >
@@ -48,9 +48,9 @@ export default function PostCard({ post }: { post: BlogPost }) {
                 fontFamily: "var(--font-mono)",
                 fontSize: "10px",
                 letterSpacing: "0.06em",
-                background: "rgba(255,107,53,0.15)",
-                color: "#FF6B35",
-                border: "1px solid rgba(255,107,53,0.3)",
+                background: "rgba(0,135,90,0.08)",
+                color: "var(--accent)",
+                border: "1px solid rgba(0,135,90,0.25)",
                 borderRadius: "4px",
                 padding: "2px 8px",
                 textTransform: "uppercase",
@@ -69,7 +69,7 @@ export default function PostCard({ post }: { post: BlogPost }) {
           fontWeight: 600,
           fontSize: "18px",
           lineHeight: 1.3,
-          color: "#ffffff",
+          color: "var(--ink)",
           margin: 0,
         }}
       >
@@ -83,7 +83,7 @@ export default function PostCard({ post }: { post: BlogPost }) {
             fontFamily: "var(--font-sans)",
             fontSize: "14px",
             lineHeight: 1.6,
-            color: "#7a8696",
+            color: "var(--ink-2)",
             margin: 0,
             flexGrow: 1,
           }}
@@ -97,7 +97,7 @@ export default function PostCard({ post }: { post: BlogPost }) {
         style={{
           fontFamily: "var(--font-mono)",
           fontSize: "11px",
-          color: "#4a5568",
+          color: "var(--ink-3)",
           letterSpacing: "0.04em",
           marginTop: "4px",
         }}

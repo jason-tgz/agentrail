@@ -35,7 +35,7 @@ export default async function BlogPage() {
       <Nav />
       <main
         style={{
-          background: "#0D1B2A",
+          background: "var(--bg)",
           minHeight: "100vh",
           paddingBottom: "80px",
         }}
@@ -44,7 +44,7 @@ export default async function BlogPage() {
         <section
           style={{
             padding: "80px 0 60px",
-            borderBottom: "1px solid rgba(255,255,255,0.08)",
+            borderBottom: "1px solid var(--line)",
           }}
         >
           <div
@@ -66,7 +66,7 @@ export default async function BlogPage() {
                 style={{
                   width: "28px",
                   height: "1px",
-                  background: "#FF6B35",
+                  background: "var(--accent)",
                   display: "inline-block",
                 }}
               />
@@ -75,7 +75,7 @@ export default async function BlogPage() {
                   fontFamily: "var(--font-mono)",
                   fontSize: "11px",
                   letterSpacing: "0.08em",
-                  color: "#FF6B35",
+                  color: "var(--accent)",
                   textTransform: "uppercase",
                 }}
               >
@@ -89,7 +89,7 @@ export default async function BlogPage() {
                 fontSize: "clamp(36px, 4.4vw, 60px)",
                 lineHeight: 1.0,
                 letterSpacing: "-0.025em",
-                color: "#ffffff",
+                color: "var(--ink)",
                 margin: 0,
               }}
             >
@@ -99,7 +99,7 @@ export default async function BlogPage() {
               style={{
                 fontFamily: "var(--font-sans)",
                 fontSize: "17px",
-                color: "#7a8696",
+                color: "var(--ink-2)",
                 marginTop: "16px",
                 maxWidth: "480px",
               }}
@@ -122,7 +122,7 @@ export default async function BlogPage() {
             {posts.length === 0 ? (
               <p
                 style={{
-                  color: "#7a8696",
+                  color: "var(--ink-3)",
                   fontFamily: "var(--font-sans)",
                   fontSize: "16px",
                 }}

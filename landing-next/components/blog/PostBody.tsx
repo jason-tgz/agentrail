@@ -12,7 +12,7 @@ export default function PostBody({ content }: PostBodyProps) {
     <div
       style={{
         fontFamily: "var(--font-sans)",
-        color: "#c8d3de",
+        color: "var(--ink-2)",
         fontSize: "16px",
         lineHeight: 1.75,
         maxWidth: "720px",
@@ -28,7 +28,7 @@ export default function PostBody({ content }: PostBodyProps) {
                 fontWeight: 700,
                 fontSize: "32px",
                 lineHeight: 1.2,
-                color: "#ffffff",
+                color: "var(--ink)",
                 marginTop: "40px",
                 marginBottom: "16px",
                 letterSpacing: "-0.02em",
@@ -44,7 +44,7 @@ export default function PostBody({ content }: PostBodyProps) {
                 fontWeight: 600,
                 fontSize: "24px",
                 lineHeight: 1.3,
-                color: "#ffffff",
+                color: "var(--ink)",
                 marginTop: "36px",
                 marginBottom: "12px",
                 letterSpacing: "-0.015em",
@@ -60,7 +60,7 @@ export default function PostBody({ content }: PostBodyProps) {
                 fontWeight: 600,
                 fontSize: "18px",
                 lineHeight: 1.4,
-                color: "#ffffff",
+                color: "var(--ink)",
                 marginTop: "28px",
                 marginBottom: "8px",
               }}
@@ -71,7 +71,7 @@ export default function PostBody({ content }: PostBodyProps) {
           p: ({ children }) => (
             <p
               style={{
-                color: "#c8d3de",
+                color: "var(--ink-2)",
                 marginBottom: "20px",
               }}
             >
@@ -82,9 +82,9 @@ export default function PostBody({ content }: PostBodyProps) {
             <a
               href={href}
               style={{
-                color: "#FF6B35",
+                color: "var(--accent)",
                 textDecoration: "underline",
-                textDecorationColor: "rgba(255,107,53,0.4)",
+                textDecorationColor: "rgba(0,135,90,0.4)",
                 textUnderlineOffset: "3px",
               }}
               target={href?.startsWith("http") ? "_blank" : undefined}
@@ -100,8 +100,8 @@ export default function PostBody({ content }: PostBodyProps) {
                   style={{
                     fontFamily: "var(--font-mono)",
                     fontSize: "13px",
-                    background: "rgba(255,255,255,0.08)",
-                    color: "#e6ebf0",
+                    background: "var(--code-bg)",
+                    color: "var(--code-ink)",
                     borderRadius: "4px",
                     padding: "2px 6px",
                   }}
@@ -116,7 +116,7 @@ export default function PostBody({ content }: PostBodyProps) {
                 style={{
                   fontFamily: "var(--font-mono)",
                   fontSize: "13px",
-                  color: "#e6ebf0",
+                  color: "var(--code-ink)",
                   display: "block",
                 }}
                 {...props}
@@ -128,8 +128,8 @@ export default function PostBody({ content }: PostBodyProps) {
           pre: ({ children }) => (
             <pre
               style={{
-                background: "#0a1018",
-                border: "1px solid rgba(255,255,255,0.08)",
+                background: "var(--code-bg)",
+                border: "1px solid var(--line)",
                 borderRadius: "8px",
                 padding: "20px 24px",
                 overflowX: "auto",
@@ -145,7 +145,7 @@ export default function PostBody({ content }: PostBodyProps) {
               style={{
                 paddingLeft: "24px",
                 marginBottom: "20px",
-                color: "#c8d3de",
+                color: "var(--ink-2)",
               }}
             >
               {children}
@@ -156,7 +156,7 @@ export default function PostBody({ content }: PostBodyProps) {
               style={{
                 paddingLeft: "24px",
                 marginBottom: "20px",
-                color: "#c8d3de",
+                color: "var(--ink-2)",
               }}
             >
               {children}
@@ -168,11 +168,11 @@ export default function PostBody({ content }: PostBodyProps) {
           blockquote: ({ children }) => (
             <blockquote
               style={{
-                borderLeft: "3px solid #FF6B35",
+                borderLeft: "3px solid var(--accent)",
                 paddingLeft: "20px",
                 marginLeft: 0,
                 marginBottom: "24px",
-                color: "#7a8696",
+                color: "var(--ink-3)",
                 fontStyle: "italic",
               }}
             >
@@ -183,13 +183,13 @@ export default function PostBody({ content }: PostBodyProps) {
             <hr
               style={{
                 border: "none",
-                borderTop: "1px solid rgba(255,255,255,0.1)",
+                borderTop: "1px solid var(--line)",
                 margin: "36px 0",
               }}
             />
           ),
           strong: ({ children }) => (
-            <strong style={{ color: "#ffffff", fontWeight: 600 }}>
+            <strong style={{ color: "var(--ink)", fontWeight: 600 }}>
               {children}
             </strong>
           ),
@@ -202,7 +202,7 @@ export default function PostBody({ content }: PostBodyProps) {
                 maxWidth: "100%",
                 borderRadius: "8px",
                 marginBottom: "24px",
-                border: "1px solid rgba(255,255,255,0.08)",
+                border: "1px solid var(--line)",
               }}
             />
           ),

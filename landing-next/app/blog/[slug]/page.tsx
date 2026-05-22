@@ -71,14 +71,14 @@ export default async function BlogPostPage({ params }: Props) {
       <Nav />
       <main
         style={{
-          background: "#0D1B2A",
+          background: "var(--bg)",
           minHeight: "100vh",
           paddingBottom: "100px",
         }}
       >
         {/* Accent bar */}
         <div
-          style={{ height: "3px", background: "#FF6B35", width: "100%" }}
+          style={{ height: "3px", background: "var(--accent)", width: "100%" }}
         />
 
         {/* Header */}
@@ -97,7 +97,7 @@ export default async function BlogPostPage({ params }: Props) {
                 fontFamily: "var(--font-mono)",
                 fontSize: "11px",
                 letterSpacing: "0.06em",
-                color: "#FF6B35",
+                color: "var(--accent)",
                 textDecoration: "none",
                 textTransform: "uppercase",
                 display: "inline-flex",
@@ -126,9 +126,9 @@ export default async function BlogPostPage({ params }: Props) {
                       fontFamily: "var(--font-mono)",
                       fontSize: "10px",
                       letterSpacing: "0.06em",
-                      background: "rgba(255,107,53,0.15)",
-                      color: "#FF6B35",
-                      border: "1px solid rgba(255,107,53,0.3)",
+                      background: "rgba(0,135,90,0.12)",
+                      color: "var(--accent)",
+                      border: "1px solid rgba(0,135,90,0.3)",
                       borderRadius: "4px",
                       padding: "2px 8px",
                       textTransform: "uppercase",
@@ -148,7 +148,7 @@ export default async function BlogPostPage({ params }: Props) {
                 fontSize: "clamp(28px, 3.5vw, 48px)",
                 lineHeight: 1.15,
                 letterSpacing: "-0.025em",
-                color: "#ffffff",
+                color: "var(--ink)",
                 margin: "0 0 16px",
               }}
             >
@@ -160,7 +160,7 @@ export default async function BlogPostPage({ params }: Props) {
               style={{
                 fontFamily: "var(--font-mono)",
                 fontSize: "12px",
-                color: "#4a5568",
+                color: "var(--ink-3)",
                 letterSpacing: "0.04em",
               }}
             >
@@ -174,10 +174,10 @@ export default async function BlogPostPage({ params }: Props) {
                   fontFamily: "var(--font-sans)",
                   fontSize: "18px",
                   lineHeight: 1.6,
-                  color: "#7a8696",
+                  color: "var(--ink-2)",
                   marginTop: "24px",
                   marginBottom: 0,
-                  borderTop: "1px solid rgba(255,255,255,0.08)",
+                  borderTop: "1px solid var(--line)",
                   paddingTop: "24px",
                 }}
               >
