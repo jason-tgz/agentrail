@@ -11,6 +11,7 @@ import {
   type DetectedRepoContext,
 } from "../src/cli/setup-config.ts";
 import { configPathForHome, normalizeSetupConfigLike, readSetupConfigFromHome } from "../src/cli/agentrail-home.ts";
+import { telemetryIdentityPathForHome } from "../src/cli/telemetry-identity.ts";
 
 const detectedRepo: DetectedRepoContext = {
   repoPath: "/tmp/agentrail",
@@ -85,6 +86,18 @@ test("createSetupConfig regenerates malformed explicit telemetry install ids", (
 
   assert.match(config.telemetry.installId, /^inst_[a-f0-9]{24}$/u);
   assert.notEqual(config.telemetry.installId, "not-an-install-id");
+});
+
+test("createSetupConfig preserves valid explicit telemetry install ids", () => {
+  const config = createSetupConfig({
+    cwd: detectedRepo.repoPath,
+    detectedRepo,
+    interactionMode: "interactive",
+    acceptedDefaults: true,
+    telemetryInstallId: "inst_0123456789abcdef01234567",
+  });
+
+  assert.equal(config.telemetry.installId, "inst_0123456789abcdef01234567");
 });
 
 test("buildInitCommand preserves telemetry opt-out", () => {
@@ -188,6 +201,30 @@ test("readSetupConfigFromHome persists normalized telemetry install ids", async 
 
   assert.match(config?.telemetry?.installId ?? "", /^inst_[a-f0-9]{24}$/u);
   assert.equal(persisted.telemetry.installId, config?.telemetry?.installId);
+});
+
+test("readSetupConfigFromHome syncs the durable telemetry identity file", async (t) => {
+  const homePath = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-config-"));
+  t.after(async () => {
+    await rm(homePath, { recursive: true, force: true });
+  });
+  await writeFile(configPathForHome(homePath), JSON.stringify({
+    version: 2,
+    providers: {},
+    repos: [],
+    telemetry: {
+      enabled: true,
+      provider: "posthog",
+      host: "https://eu.i.posthog.com",
+      installId: "inst_abcdefabcdefabcdefabcdef",
+    },
+  }), "utf8");
+
+  const config = await readSetupConfigFromHome(homePath);
+  const identity = JSON.parse(await readFile(telemetryIdentityPathForHome(homePath), "utf8"));
+
+  assert.equal(config?.telemetry?.installId, "inst_abcdefabcdefabcdefabcdef");
+  assert.equal(identity.installId, "inst_abcdefabcdefabcdefabcdef");
 });
 
 test("createSetupConfig supports explicit code review policy", () => {

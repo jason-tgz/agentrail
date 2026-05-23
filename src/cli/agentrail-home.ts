@@ -6,6 +6,7 @@ import { DEFAULT_ROUTING_CLASSIFIER_TIMEOUT_MS } from "../routing-classifier-con
 import { normalizeRunnerExecutionPolicy, type RunnerExecutionPolicyLike } from "../runner-execution-policy.ts";
 import { normalizeCodeReviewPolicy, type CodeReviewPolicy } from "../code-review-policy.ts";
 import { normalizeTelemetryHost, normalizeTelemetryInstallId } from "./setup-config.ts";
+import { syncTelemetryIdentityFromConfig } from "./telemetry-identity.ts";
 
 export interface ConnectedRepo {
   path: string;
@@ -168,6 +169,14 @@ export async function readSetupConfigFromHome(homePath: string): Promise<SetupCo
       } catch {
         // Preserve read behavior if best-effort normalization persistence fails.
       }
+    }
+    try {
+      await syncTelemetryIdentityFromConfig({
+        homePath,
+        installId: normalized?.telemetry?.installId,
+      });
+    } catch {
+      // Preserve read behavior if best-effort identity sync fails.
     }
     return normalized;
   } catch {

@@ -12,7 +12,7 @@ import {
   type SetupMode,
 } from "./setup-config.ts";
 import { describeCodeReviewPolicy, normalizeCodeReviewPolicy, type CodeReviewPolicy } from "../code-review-policy.ts";
-import { resolveAgentRailHome } from "./agentrail-home.ts";
+import { resolveAgentRailHome, type SetupConfigLike } from "./agentrail-home.ts";
 import { PromptCancelledError, type PromptSession } from "./prompt.ts";
 import { normalizeRunnerExecutionPolicy, type RunnerPolicyPreset } from "../runner-execution-policy.ts";
 
@@ -52,6 +52,8 @@ export interface RunSetupWizardOptions {
   cwd: string;
   flags: InitFlags;
   detectedRepo: DetectedRepoContext;
+  existingConfig?: SetupConfigLike | null;
+  telemetryInstallId?: string;
   prompt: PromptSession;
   writeLine(line: string): void;
 }
@@ -60,6 +62,8 @@ export async function runSetupWizard({
   cwd,
   flags,
   detectedRepo,
+  existingConfig,
+  telemetryInstallId,
   prompt,
   writeLine,
 }: RunSetupWizardOptions): Promise<SetupWizardResult> {
@@ -142,7 +146,9 @@ export async function runSetupWizard({
     routingFallbackBehavior,
     codeReviewPolicy,
     runnerPolicy: normalizeRunnerExecutionPolicy({ preset: runnerPolicyPreset }),
-    telemetryEnabled: flags.telemetryEnabled,
+    telemetryEnabled: flags.telemetryEnabled ?? existingConfig?.telemetry?.enabled,
+    telemetryInstallId: telemetryInstallId ?? existingConfig?.telemetry?.installId,
+    telemetryHost: existingConfig?.telemetry?.host,
     repoPath,
     repoAllowlist,
     defaultBranch,
@@ -440,12 +446,16 @@ export function createSetupConfigFromFlags({
   detectedRepo,
   interactionMode,
   acceptedDefaults,
+  existingConfig,
+  telemetryInstallId,
 }: {
   cwd: string;
   flags: InitFlags;
   detectedRepo: DetectedRepoContext;
   interactionMode: CreateSetupConfigOptions["interactionMode"];
   acceptedDefaults: boolean;
+  existingConfig?: SetupConfigLike | null;
+  telemetryInstallId?: string;
 }): SetupConfig {
   return createSetupConfig({
     cwd,
@@ -471,6 +481,8 @@ export function createSetupConfigFromFlags({
     runnerPolicy: flags.runnerPolicyPreset
       ? normalizeRunnerExecutionPolicy({ preset: flags.runnerPolicyPreset })
       : undefined,
-    telemetryEnabled: flags.telemetryEnabled,
+    telemetryEnabled: flags.telemetryEnabled ?? existingConfig?.telemetry?.enabled,
+    telemetryInstallId: telemetryInstallId ?? existingConfig?.telemetry?.installId,
+    telemetryHost: existingConfig?.telemetry?.host,
   });
 }

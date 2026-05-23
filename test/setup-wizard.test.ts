@@ -663,6 +663,56 @@ test("runCli non-interactive init preserves telemetry opt-out", async () => {
   assert.equal(config.telemetry.enabled, false);
 });
 
+test("runCli non-interactive init preserves the existing telemetry install id", async () => {
+  const agentrailHome = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
+  const previousHome = process.env.AGENTRAIL_HOME;
+  process.env.AGENTRAIL_HOME = agentrailHome;
+  const stdout = createMemoryWriter();
+  const stderr = createMemoryWriter();
+  const writes: Array<{ config: SetupConfig }> = [];
+  await writeFile(path.join(agentrailHome, "config.json"), JSON.stringify({
+    version: 2,
+    providers: {},
+    repos: [],
+    telemetry: {
+      enabled: true,
+      provider: "posthog",
+      host: "https://eu.i.posthog.com",
+      installId: "inst_0123456789abcdef01234567",
+    },
+  }), "utf8");
+
+  const exitCode = await runCli([
+    "init",
+    "--mode",
+    "server",
+    "--provider-mode",
+    "disabled",
+    "--repo",
+    detectedRepo.repoPath,
+  ], {
+    cwd: detectedRepo.repoPath,
+    stdinIsTTY: false,
+    stdoutIsTTY: false,
+    stdout,
+    stderr,
+    detectRepoContext: async () => detectedRepo,
+    writeSetupFiles: async ({ config }) => {
+      writes.push({ config });
+      return { writtenPaths: [] };
+    },
+  });
+
+  if (previousHome === undefined) delete process.env.AGENTRAIL_HOME;
+  else process.env.AGENTRAIL_HOME = previousHome;
+  await rm(agentrailHome, { recursive: true, force: true });
+
+  assert.equal(exitCode, 0, stderr.toString());
+  assert.equal(stderr.toString(), "");
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0]?.config.telemetry.installId, "inst_0123456789abcdef01234567");
+});
+
 test("runCli init captures start and completion around setup file writes", async () => {
   const agentrailHome = await mkdtemp(path.join(os.tmpdir(), "agentrail-home-"));
   const previousHome = process.env.AGENTRAIL_HOME;

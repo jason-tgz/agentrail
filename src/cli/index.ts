@@ -35,6 +35,9 @@ import {
   runSetupWizard,
   type InitFlags,
 } from "./setup-wizard.ts";
+import { readOrCreateTelemetryIdentity } from "./telemetry-identity.ts";
+import { checkForPackageUpdate } from "./update-check.ts";
+import { PACKAGE_VERSION } from "../package-version.ts";
 import type { TelemetryClient } from "../telemetry.ts";
 
 interface Writer {
@@ -52,6 +55,7 @@ export interface RunCliOptions {
   providerFetch?: typeof globalThis.fetch;
   eventFetch?: typeof globalThis.fetch;
   runContextFetch?: typeof globalThis.fetch;
+  updateFetch?: typeof globalThis.fetch;
   agentRunner?: AgentRunnerHooks;
   telemetry?: CliTelemetryHook;
   writeSetupFiles?: (options: {
@@ -71,6 +75,7 @@ export async function runCli(argv: string[], options: RunCliOptions = {}): Promi
   const stderr = options.stderr ?? process.stderr;
   const detectRepo = options.detectRepoContext ?? detectRepoContext;
   const writeFiles = options.writeSetupFiles ?? writeSetupFiles;
+  const homePath = resolveAgentRailHome({ cwd, explicitHome: null });
 
   try {
     const [command, ...args] = argv;
@@ -79,6 +84,15 @@ export async function runCli(argv: string[], options: RunCliOptions = {}): Promi
       writeUsage(stdout);
       return command ? 0 : 1;
     }
+
+    await maybeRenderUpdateNotice({
+      argv,
+      homePath,
+      stderr,
+      stdoutIsTTY,
+      injectedIo: Boolean(options.stdout || options.stderr),
+      fetch: options.updateFetch,
+    });
 
     if (command === "doctor") {
       return await runDoctor(args, {
@@ -233,6 +247,11 @@ export async function runCli(argv: string[], options: RunCliOptions = {}): Promi
 
     const repo = await Promise.resolve(detectRepo(cwd));
     const interactiveDefault = stdinIsTTY && stdoutIsTTY && !flags.yes && !hasExplicitNonInteractiveFlags(flags);
+    const existingConfig = await readSetupConfigFromHome(homePath);
+    const telemetryIdentity = await readOrCreateTelemetryIdentity({
+      homePath,
+      existingInstallId: existingConfig?.telemetry?.installId,
+    });
 
     if (interactiveDefault || flags.interactive) {
       const prompt = (options.createPrompt ?? (() => createPromptSession()))();
@@ -241,6 +260,8 @@ export async function runCli(argv: string[], options: RunCliOptions = {}): Promi
           cwd,
           flags,
           detectedRepo: repo,
+          existingConfig,
+          telemetryInstallId: telemetryIdentity.installId,
           prompt,
           writeLine(line) {
             stdout.write(`${line}\n`);
@@ -289,6 +310,8 @@ export async function runCli(argv: string[], options: RunCliOptions = {}): Promi
       detectedRepo: repo,
       interactionMode: flags.printOnly ? "print_only" : "non_interactive",
       acceptedDefaults: flags.yes ? true : acceptedDefaultsFromFlags(flags),
+      existingConfig,
+      telemetryInstallId: telemetryIdentity.installId,
     });
 
     if (flags.yes) {
@@ -327,6 +350,39 @@ export async function runCli(argv: string[], options: RunCliOptions = {}): Promi
     stderr.write(`${message}\n`);
     return 1;
   }
+}
+
+async function maybeRenderUpdateNotice({
+  argv,
+  homePath,
+  stderr,
+  stdoutIsTTY,
+  injectedIo,
+  fetch,
+}: {
+  argv: string[];
+  homePath: string;
+  stderr: Writer;
+  stdoutIsTTY: boolean;
+  injectedIo: boolean;
+  fetch?: typeof globalThis.fetch;
+}): Promise<void> {
+  if (!stdoutIsTTY || argv.includes("--json") || (injectedIo && !fetch)) {
+    return;
+  }
+
+  const notice = await checkForPackageUpdate({
+    homePath,
+    currentVersion: PACKAGE_VERSION,
+    packageName: "@agentrail-core/cli",
+    fetch,
+  });
+  if (!notice) {
+    return;
+  }
+
+  stderr.write(`New AgentRail version available: ${notice.latestVersion} (current ${notice.currentVersion}).\n`);
+  stderr.write(`Run: ${notice.command}\n`);
 }
 
 function cliTelemetryAsClient(telemetry: CliTelemetryHook | undefined): TelemetryClient | undefined {
