@@ -81,7 +81,7 @@ test("npm packaging blocks secrets and generated tarballs", async () => {
   assert.match(npmignore, /^\*\.pfx$/m);
   assert.match(npmignore, /^\*\.tgz$/m);
   assert.match(packageJson.scripts.prepack, /verify-npm-package-contents\.mjs/);
-  assert.deepEqual(packageJson.files, ["bin", "dist", "README.md", "LICENSE"]);
+  assert.deepEqual(packageJson.files, ["bin", "defaults", "dist", "README.md", "LICENSE"]);
 });
 
 test("root package does not depend on its own published CLI package", async () => {

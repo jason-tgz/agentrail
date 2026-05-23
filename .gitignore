@@ -29,6 +29,9 @@ docs/deployment
 # Internal Paperclip scripts
 scripts/ls_agents.py
 scripts/paperclip-issue-update.sh
+scripts/blog_discovery.py
+scripts/blog_drafting.py
+scripts/blog_publisher.py
 
 # Internal docs (not for end users)
 docs/typescript-migration.md

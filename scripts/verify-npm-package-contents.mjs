@@ -6,6 +6,17 @@ import { pathToFileURL } from "node:url";
 
 const FORBIDDEN_SEGMENTS = new Set([".idea", ".vscode", "browser-artifacts"]);
 const FORBIDDEN_EXTENSIONS = [".pem", ".key", ".p12", ".pfx", ".tgz"];
+const REQUIRED_PACKAGE_FILES = [
+  "defaults/agent-roles/README.md",
+  "defaults/agent-roles/backend-api.yaml",
+  "defaults/agent-roles/ci-release.yaml",
+  "defaults/agent-roles/code-review.yaml",
+  "defaults/agent-roles/debugger.yaml",
+  "defaults/agent-roles/docs.yaml",
+  "defaults/agent-roles/frontend-ui.yaml",
+  "defaults/agent-roles/security.yaml",
+  "defaults/agent-roles/test-automation.yaml",
+];
 
 export function findForbiddenPackageFiles(files) {
   return files
@@ -23,6 +34,11 @@ export function findForbiddenPackageFiles(files) {
       return segments.some((segment) => FORBIDDEN_SEGMENTS.has(segment));
     })
     .sort();
+}
+
+export function findMissingRequiredPackageFiles(files) {
+  const packagedFiles = new Set(files.map((filePath) => String(filePath).replace(/\\/gu, "/")));
+  return REQUIRED_PACKAGE_FILES.filter((filePath) => !packagedFiles.has(filePath));
 }
 
 function packageFilesFromDryRun() {
@@ -57,6 +73,15 @@ function main() {
   if (forbidden.length > 0) {
     console.error("Refusing to pack @agentrail-core/cli because forbidden files would be published:");
     for (const filePath of forbidden) {
+      console.error(`- ${filePath}`);
+    }
+    process.exitCode = 1;
+    return;
+  }
+  const missing = findMissingRequiredPackageFiles(files);
+  if (missing.length > 0) {
+    console.error("Refusing to pack @agentrail-core/cli because required files are missing:");
+    for (const filePath of missing) {
       console.error(`- ${filePath}`);
     }
     process.exitCode = 1;

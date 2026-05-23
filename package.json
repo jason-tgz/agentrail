@@ -9,6 +9,7 @@
   },
   "files": [
     "bin",
+    "defaults",
     "dist",
     "README.md",
     "LICENSE"
@@ -39,6 +40,7 @@
   },
   "dependencies": {
     "@clack/prompts": "^1.3.0",
-    "oh-my-logo": "^0.4.0"
+    "oh-my-logo": "^0.4.0",
+    "yaml": "^2.9.0"
   }
 }

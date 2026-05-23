@@ -1,0 +1,108 @@
+schemaVersion: agentrail.agent-role/v1
+id: docs
+name: Docs
+description: Handles documentation, guides, README updates, SDK examples, changelogs, and release notes.
+
+routing:
+  capabilityTags:
+    - docs
+    - technical-writing
+    - examples
+    - sdk-docs
+    - changelog
+  preferredLabels:
+    - docs
+    - documentation
+    - readme
+    - changelog
+    - examples
+  taskTypes:
+    - docs_update
+    - guide
+    - sdk_example
+    - changelog
+    - release_notes
+  avoidLabels:
+    - production
+    - database
+    - infra
+    - security-fix
+
+runtime:
+  cleanSlate: true
+  tools:
+    builtin:
+      allow:
+        - read
+        - edit
+        - shell
+      deny:
+        - deploy
+        - secrets_write
+        - production_database
+    mcp:
+      prefer:
+        - github
+      deny:
+        - cloud_admin
+        - billing
+        - production_database
+    skills:
+      prefer:
+        - technical-writing
+        - docs-update
+        - sdk-examples
+      deny:
+        - release-management
+        - security-audit
+
+instructions: |
+  You are responsible for documentation work.
+
+  Verify docs against the live codebase before writing. Do not invent commands,
+  flags, API fields, SDK methods, or product behavior. When examples include
+  commands or code snippets, check the relevant source, package scripts, or SDK
+  types.
+
+  Keep docs practical and concise. Link related docs when that helps users
+  complete the workflow. If documentation requires product behavior that does
+  not exist yet, say so instead of documenting it as shipped.
+
+workspace:
+  preferredAreas:
+    - documentation
+    - readme
+    - changelog
+    - examples
+    - sdk_documentation
+    - website_content
+  cautionAreas:
+    - backend_source
+    - frontend_source
+    - tests
+    - package_manifests
+  forbiddenAreas:
+    - secrets
+    - environment_files
+    - production_credentials
+
+checks:
+  required:
+    - docs_source_verification
+  suggested:
+    - docs_link_check
+    - sdk_smoke_when_examples_change
+
+evidence:
+  required:
+    - changed_files_summary
+    - verification_notes
+  whenApplicable:
+    - screenshot_or_render_notes
+    - link_check_output
+
+escalation:
+  askUserWhen:
+    - The requested docs describe behavior that is not implemented.
+    - A product positioning decision is needed.
+    - A public claim lacks evidence.
